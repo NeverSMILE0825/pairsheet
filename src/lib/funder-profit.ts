@@ -54,33 +54,29 @@ export function funderProfitKey(trade: { fundedByAddress: string | null }): stri
   return address
 }
 
-/** Group the tape by Funded by. Profit adds buy quote and subtracts sell quote. */
-export function summarizeFunderProfit(
-  trades: FunderProfitTrade[],
+export type AddressGroup = { key: string; label: string; address: string | null }
+
+/** Group any tape by an address key. Profit adds buy quote and subtracts sell quote. */
+export function summarizeAddressGroups<T extends { type: string; quoteAmount: string }>(
+  trades: T[],
   selected: ReadonlySet<string>,
+  identify: (trade: T) => AddressGroup,
 ): FunderProfitSummary {
-  const groups = new Map<string, FunderProfitTrade[]>()
+  const groups = new Map<string, T[]>()
   const labels = new Map<string, { label: string; address: string | null }>()
   for (const trade of trades) {
-    const key = funderProfitKey(trade)
-    const rows = groups.get(key)
+    const identity = identify(trade)
+    const rows = groups.get(identity.key)
     if (rows) rows.push(trade)
-    else groups.set(key, [trade])
-    const named = trade.fundedBy?.trim() ?? ""
-    const current = labels.get(key)
-    if (!current) {
-      labels.set(key, {
-        label: named || (key === UNKNOWN_FUNDER_KEY ? "Unknown" : key),
-        address: key === UNKNOWN_FUNDER_KEY ? null : trade.fundedByAddress,
-      })
-    } else if (named && (current.label === key || current.label === "Unknown")) {
-      current.label = named
-    }
+    else groups.set(identity.key, [trade])
+    const current = labels.get(identity.key)
+    if (!current) labels.set(identity.key, { label: identity.label, address: identity.address })
+    else if (identity.label && (current.label === identity.key || current.label === "Unknown")) current.label = identity.label
   }
 
   const rows: FunderProfitRow[] = []
-  const selectedTrades: FunderProfitTrade[] = []
-  const excludedTrades: FunderProfitTrade[] = []
+  const selectedTrades: Array<{ type: string; quoteAmount: string }> = []
+  const excludedTrades: Array<{ type: string; quoteAmount: string }> = []
   for (const [key, group] of groups) {
     const meta = labels.get(key) ?? { label: key === UNKNOWN_FUNDER_KEY ? "Unknown" : key, address: null }
     rows.push({
@@ -103,4 +99,20 @@ export function summarizeFunderProfit(
     selectedSwaps: selectedTrades.filter((trade) => trade.type === "BUY" || trade.type === "SELL").length,
     excludedSwaps: excludedTrades.filter((trade) => trade.type === "BUY" || trade.type === "SELL").length,
   }
+}
+
+/** Group the tape by Funded by. Profit adds buy quote and subtracts sell quote. */
+export function summarizeFunderProfit(
+  trades: FunderProfitTrade[],
+  selected: ReadonlySet<string>,
+): FunderProfitSummary {
+  return summarizeAddressGroups(trades, selected, (trade) => {
+    const key = funderProfitKey(trade)
+    const named = trade.fundedBy?.trim() ?? ""
+    return {
+      key,
+      label: named || (key === UNKNOWN_FUNDER_KEY ? "Unknown" : key),
+      address: key === UNKNOWN_FUNDER_KEY ? null : trade.fundedByAddress,
+    }
+  })
 }

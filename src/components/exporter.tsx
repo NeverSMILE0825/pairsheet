@@ -37,6 +37,7 @@ import {
 } from "@/lib/table-columns"
 import { FUNDER_REVISION, PauseGate, applyFunderResults, clampFunderDepth, elapsedMs, formatElapsed, makerFunderKey, makersToRefresh, resolveFunders, type Funder, type FunderLookup } from "@/lib/funded"
 import { summarizeFunderProfit } from "@/lib/funder-profit"
+import { summarizeToProfit, toAddressKey } from "@/lib/to-profit"
 import { applyDextoolsBots, fetchDextoolsBotFlags, summarizeDextoolsBotProfit } from "@/lib/dextools-bots"
 import { loadEtherscanKeys, persistEtherscanKeys, readEtherscanKeys, type EtherscanKey } from "@/lib/etherscan-keys"
 import { resolveHolderCounts } from "@/lib/holders"
@@ -281,7 +282,9 @@ export function Exporter() {
   const [filter, setFilter] = useState<SideFilter>("ALL")
   const [query, setQuery] = useState("")
   const [funder, setFunder] = useState("")
+  const [toFilter, setToFilter] = useState("")
   const [funderProfitSelected, setFunderProfitSelected] = useState<Set<string>>(() => new Set())
+  const [toProfitSelected, setToProfitSelected] = useState<Set<string>>(() => new Set())
   const [sortKey, setSortKey] = useState<SortKey>("timestamp")
   const [sortDesc, setSortDesc] = useState(true)
   const [minuteSortKey, setMinuteSortKey] = useState<MinuteSortKey>("startMs")
@@ -1017,7 +1020,9 @@ export function Exporter() {
     setShownFunderDepth(null)
     setFacts(EMPTY_FACTS)
     setFunder("")
+    setToFilter("")
     setFunderProfitSelected(new Set())
+    setToProfitSelected(new Set())
     setSelected(new Set())
     selectionAnchor.current = null
     setShowSelectedOnly(false)
@@ -1244,6 +1249,7 @@ export function Exporter() {
       query,
       filter,
       funder,
+      toFilter,
       period,
       showSelectedOnly,
       showMevOnly,
@@ -1252,7 +1258,7 @@ export function Exporter() {
       labelAddresses: activeLabelAddresses,
       labelMode: activeLabel ? labelMode : null,
     }),
-    [query, filter, funder, period, showSelectedOnly, showMevOnly, sortKey, sortDesc, activeLabelAddresses, activeLabel, labelMode],
+    [query, filter, funder, toFilter, period, showSelectedOnly, showMevOnly, sortKey, sortDesc, activeLabelAddresses, activeLabel, labelMode],
   )
 
   const filtered = useMemo(
@@ -1286,6 +1292,10 @@ export function Exporter() {
     [funderProfitTape, funderProfitSelected],
   )
   const botProfit = useMemo(() => summarizeDextoolsBotProfit(funderProfitTape), [funderProfitTape])
+  const toProfit = useMemo(
+    () => summarizeToProfit(funderProfitTape, toProfitSelected),
+    [funderProfitTape, toProfitSelected],
+  )
   const labelsByMaker = useMemo(() => {
     const map = new Map<string, string[]>()
     for (const label of teamLabels) {
@@ -1304,6 +1314,7 @@ export function Exporter() {
     return trades.filter((trade) => {
       if (funder === "__none__" && trade.fundedByAddress) return false
       if (funder && funder !== "__none__" && trade.fundedByAddress !== funder) return false
+      if (toFilter && toAddressKey(trade.router) !== toFilter) return false
       if (activeLabelAddresses && !makerInLabel(trade.maker, activeLabelAddresses, labelMode)) return false
       if (period) {
         const time = Date.parse(trade.timestamp)
@@ -1314,10 +1325,11 @@ export function Exporter() {
         trade.maker.includes(needle) ||
         trade.txHash.includes(needle) ||
         (trade.fundedBy ?? "").toLowerCase().includes(needle) ||
-        (trade.fundedByAddress ?? "").includes(needle)
+        (trade.fundedByAddress ?? "").includes(needle) ||
+        trade.router.toLowerCase().includes(needle)
       )
     })
-  }, [trades, funder, query, period, activeLabelAddresses, labelMode])
+  }, [trades, funder, toFilter, query, period, activeLabelAddresses, labelMode])
 
   const estimatedBuckets = useMemo(
     () => estimateBucketCount(minuteSource, intervalMs),
@@ -3173,6 +3185,26 @@ export function Exporter() {
                     ))}
                   </select>
                 </label>
+                <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                  To
+                  <select
+                    aria-label="Filter by transaction To address"
+                    value={toFilter}
+                    onChange={(event) => {
+                      setToFilter(event.target.value)
+                      selectionAnchor.current = null
+                      setPage(0)
+                    }}
+                    className="h-9 max-w-56 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
+                  >
+                    <option value="">All</option>
+                    {toProfit.rows.map((row) => (
+                      <option key={row.key} value={row.key}>
+                        {row.label} ({row.count.toLocaleString("en-US")})
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <Input
                   value={query}
                   onChange={(event) => {
@@ -3180,7 +3212,7 @@ export function Exporter() {
                     selectionAnchor.current = null
                     setPage(0)
                   }}
-                  placeholder="Filter by maker, funder, or tx"
+                  placeholder="Filter by maker, funder, To, or tx"
                   className="h-9 sm:max-w-xs"
                   spellCheck={false}
                 />
@@ -3533,6 +3565,34 @@ export function Exporter() {
               }}
               onSelectAll={() => setFunderProfitSelected(new Set(funderProfit.rows.map((row) => row.key)))}
               onClear={() => setFunderProfitSelected(new Set())}
+            />
+            <FunderProfitPanel
+              title="To"
+              rows={toProfit.rows}
+              selected={toProfitSelected}
+              selectedProfit={toProfit.selectedProfit}
+              excludedProfit={toProfit.excludedProfit}
+              selectedSwaps={toProfit.selectedSwaps}
+              excludedSwaps={toProfit.excludedSwaps}
+              quoteSymbol={pool.quoteSymbol}
+              needsLookup={false}
+              onToggle={(key) => {
+                setToProfitSelected((current) => {
+                  const next = new Set(current)
+                  if (next.has(key)) next.delete(key)
+                  else next.add(key)
+                  return next
+                })
+              }}
+              onAdd={(keys) => {
+                setToProfitSelected((current) => {
+                  const next = new Set(current)
+                  for (const key of keys) next.add(key)
+                  return next
+                })
+              }}
+              onSelectAll={() => setToProfitSelected(new Set(toProfit.rows.map((row) => row.key)))}
+              onClear={() => setToProfitSelected(new Set())}
             />
             </div>
           ) : null}
@@ -4208,6 +4268,7 @@ function arrangeTape(
     query: string
     filter: SideFilter
     funder: string
+    toFilter: string
     period: PeriodFilter | null
     showSelectedOnly: boolean
     showMevOnly: boolean
@@ -4224,6 +4285,7 @@ function arrangeTape(
     if (opts.filter !== "ALL" && trade.type !== opts.filter) return false
     if (opts.funder === "__none__" && trade.fundedByAddress) return false
     if (opts.funder && opts.funder !== "__none__" && trade.fundedByAddress !== opts.funder) return false
+    if (opts.toFilter && toAddressKey(trade.router) !== opts.toFilter) return false
     if (opts.labelAddresses && opts.labelMode && !makerInLabel(trade.maker, opts.labelAddresses, opts.labelMode)) return false
     if (opts.period) {
       const time = Date.parse(trade.timestamp)
@@ -4234,7 +4296,8 @@ function arrangeTape(
       trade.maker.includes(needle) ||
       trade.txHash.includes(needle) ||
       (trade.fundedBy ?? "").toLowerCase().includes(needle) ||
-      (trade.fundedByAddress ?? "").includes(needle)
+      (trade.fundedByAddress ?? "").includes(needle) ||
+      trade.router.toLowerCase().includes(needle)
     )
   })
   const direction = opts.sortDesc ? -1 : 1

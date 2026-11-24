@@ -2,7 +2,7 @@
  * In-app Help copy. Update this file whenever a user-facing feature changes so
  * the Help dialog always matches the live product (see .cursor/rules/help-content.mdc).
  */
-export const HELP_UPDATED_AT = "2026-11-20"
+export const HELP_UPDATED_AT = "2026-11-23"
 
 export type HelpExample = {
   title: string
@@ -81,6 +81,7 @@ export const HELP_SECTIONS: HelpSection[] = [
       "Blacklist sits next to Deep Analysis. Each row has a trash icon that removes that row immediately, with no checkbox. Empty blacklist clears the table immediately.",
       "Calculate Income uses the checked rows of the table you are viewing — the full tape, or only the blacklist.",
       "Funded by profit lists every funding wallet on the open table (all loaded swaps, or only the blacklist). Check a source to include it. Click one source, then Shift+click another, to check every source between them in the list. Selected is the profit of the checked sources. Excluding selected is the profit of every other source, including Unknown. Buys add the quote amount and sells subtract it. Adds and removes are left out.",
+      "To groups the same tape by the transaction’s To address — the contract the wallet called, such as Uniswap Universal Router. It is stored with every swap. The To line works like Funded by: check one contract, or Shift+click a range. Selected is that group’s profit. The To filter above the table shows only those rows. Buys add the quote amount and sells subtract it.",
       "Bot / Smart contract is loaded with every swap tape. It uses the same flag DEXTools shows as the yellow robot in Others. With icon is the profit of those swaps. Without icon is every other buy and sell DEXTools returned. Buys add the quote amount and sells subtract it. A swap DEXTools did not list stays out of both totals.",
     ],
     examples: [
@@ -115,6 +116,10 @@ export const HELP_SECTIONS: HelpSection[] = [
       {
         title: "Funded by profit",
         body: "A source that bought 1.50 ETH and sold 0.25 ETH shows +1.2500. Check that source: Selected is +1.2500. Excluding selected is every other funded-by wallet, so a second source that only bought 0.40 ETH stays in that total until you check it too. Unknown holds swaps whose Funded by cell is still blank. Click the first source, then Shift+click the last, to check that whole stretch at once.",
+      },
+      {
+        title: "To address profit",
+        body: "Swaps sent to Uniswap Universal Router bought 1.50 ETH and sold 0.25 ETH. On the To line, that contract is +1.2500. Check it and Selected is +1.2500. The To filter shows only those rows. A different router that only bought 0.40 ETH stays in Rest until you check it too.",
       },
       {
         title: "Blacklist then income",

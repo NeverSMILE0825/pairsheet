@@ -13,6 +13,7 @@ export function FunderProfitPanel({
   excludedSwaps,
   quoteSymbol,
   needsLookup,
+  title = "Funded by",
   onToggle,
   onAdd,
   onSelectAll,
@@ -26,6 +27,7 @@ export function FunderProfitPanel({
   excludedSwaps: number
   quoteSymbol: string
   needsLookup: boolean
+  title?: string
   onToggle: (key: string) => void
   onAdd: (keys: string[]) => void
   onSelectAll: () => void
@@ -57,9 +59,9 @@ export function FunderProfitPanel({
   }
 
   return (
-    <section className="rounded-xl bg-card px-3 py-1.5 ring-1 ring-foreground/10" aria-label="Funded by profit">
+    <section className="rounded-xl bg-card px-3 py-1.5 ring-1 ring-foreground/10" aria-label={`${title} profit`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Funded by</h2>
+        <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h2>
         <span className="inline-flex items-baseline gap-1.5 text-sm">
           <span className="text-xs text-muted-foreground">Selected</span>
           <span className={`font-mono font-semibold ${profitTone(selectedProfit)}`}>{signedQuote(selectedProfit)} {quoteSymbol}</span>
@@ -95,7 +97,7 @@ export function FunderProfitPanel({
         <p className="mt-1 text-xs text-muted-foreground">Load Funded by to split wallets. Until then every row is Unknown.</p>
       ) : null}
       <details className="mt-1">
-        <summary className="cursor-pointer text-xs text-muted-foreground">Sources · Shift+click a range</summary>
+        <summary className="cursor-pointer text-xs text-muted-foreground">{title} list · Shift+click a range</summary>
       <label className="mt-2 block text-xs text-muted-foreground">
         Find a source
         <input
