@@ -1,4 +1,4 @@
-import { marketCapFromPrice, mulDecimals, sumDecimals } from "./format"
+import { compareDecimal, marketCapFromPrice, mulDecimals, sumDecimals } from "./format"
 import type { Trade } from "./types"
 
 function negateAmount(amount: string): string {
@@ -28,16 +28,45 @@ export function inferQuoteUsdPrice(trades: Trade[]): number | null {
   return null
 }
 
+type LedgerPoint = { id: string; base: string; quote: string }
+
+/**
+ * A pool balance cannot go below zero. When the opening deposit was not in the
+ * tape, the running total can cross below zero. Lift that segment by the
+ * largest drawdown so the lowest balance is 0 and every later delta stays exact.
+ */
+function liftNonNegative(points: LedgerPoint[], field: "base" | "quote") {
+  let lowest: string | null = null
+  for (const point of points) {
+    const value = point[field]
+    if (lowest === null || compareDecimal(value, lowest) < 0) lowest = value
+  }
+  if (lowest === null || !lowest.startsWith("-")) return
+  const lift = lowest.slice(1) || "0"
+  for (const point of points) {
+    point[field] = sumDecimals([point[field], lift])
+  }
+}
+
 /**
  * Actual V4 pool balances after each event (not virtual L/√P reserves).
  * BUY: pool loses base, gains quote. SELL: opposite. ADD/REMOVE: ± both.
+ * INIT starts a new book. Each book is shifted up if its flows would otherwise
+ * show a negative token balance.
  */
 export function applyLedgerPoolReserves(trades: Trade[]): Trade[] {
   if (trades.length === 0) return trades
   let base = "0"
   let quote = "0"
-  const after = new Map<string, { base: string; quote: string }>()
+  const segments: LedgerPoint[][] = []
+  let current: LedgerPoint[] = []
   for (const trade of chronological(trades)) {
+    if (trade.type === "INIT" && current.length > 0) {
+      segments.push(current)
+      current = []
+      base = "0"
+      quote = "0"
+    }
     switch (trade.type) {
       case "INIT":
         base = "0"
@@ -60,7 +89,15 @@ export function applyLedgerPoolReserves(trades: Trade[]): Trade[] {
         quote = sumDecimals([quote, negateAmount(trade.quoteAmount)])
         break
     }
-    after.set(trade.id, { base, quote })
+    current.push({ id: trade.id, base, quote })
+  }
+  if (current.length > 0) segments.push(current)
+
+  const after = new Map<string, { base: string; quote: string }>()
+  for (const segment of segments) {
+    liftNonNegative(segment, "base")
+    liftNonNegative(segment, "quote")
+    for (const point of segment) after.set(point.id, { base: point.base, quote: point.quote })
   }
   return trades.map((trade) => {
     const size = after.get(trade.id)

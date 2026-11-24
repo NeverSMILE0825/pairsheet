@@ -63,6 +63,36 @@ test("V4 ledger pool sizes follow actual ADD then BUY — no phantom ETH", () =>
   assert.match(buy.baseReserve ?? "", /^955643590\./)
 })
 
+test("pool balances stay at or above zero when sells exceed the counted deposit", () => {
+  const rows = applyLedgerPoolReserves([
+    trade({ id: "sell", type: "SELL", logIndex: 0, baseAmount: "10", quoteAmount: "1.2" }),
+    trade({ id: "buy", type: "BUY", blockNumber: 2, logIndex: 0, baseAmount: "4", quoteAmount: "0.5" }),
+  ])
+  const sell = rows.find((row) => row.id === "sell")
+  const buy = rows.find((row) => row.id === "buy")
+  assert.ok(sell && buy)
+  assert.equal(sell.quoteReserve, "0")
+  assert.equal(buy.quoteReserve, "0.5")
+  assert.equal(sell.baseReserve, "10")
+  assert.equal(buy.baseReserve, "6")
+})
+
+test("a later Initialize starts a fresh pool and does not inherit an earlier deficit", () => {
+  const rows = applyLedgerPoolReserves([
+    trade({ id: "sell", type: "SELL", logIndex: 0, baseAmount: "10", quoteAmount: "1" }),
+    trade({ id: "init", type: "INIT", blockNumber: 2, logIndex: 0, baseAmount: "0", quoteAmount: "0" }),
+    trade({ id: "add", type: "ADD", blockNumber: 3, logIndex: 0, baseAmount: "100", quoteAmount: "2" }),
+  ])
+  const sell = rows.find((row) => row.id === "sell")
+  const init = rows.find((row) => row.id === "init")
+  const add = rows.find((row) => row.id === "add")
+  assert.ok(sell && init && add)
+  assert.equal(sell.quoteReserve, "0")
+  assert.equal(init.quoteReserve, "0")
+  assert.equal(add.quoteReserve, "2")
+  assert.equal(add.baseReserve, "100")
+})
+
 test("finalizeV4Tape fills INIT price and one-sided ADD total from quote USD", () => {
   const rows = finalizeV4Tape(
     [
