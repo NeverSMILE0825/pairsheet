@@ -59,7 +59,7 @@ const pool: PoolView = {
 const ready: PairLookup = { status: "ready", pairs: [] }
 const router = "0x66a9893cc07d91d95644aedd05d03f95e1dba8af"
 
-test("capReport keeps a report inside 5000 characters and ends on a sentence", () => {
+test("capReport keeps a report inside the character limit and ends on a sentence", () => {
   const long = Array.from({ length: 120 }, (_, index) => `Sentence ${index} stays intact so the cut can land on a period.`).join(" ")
   assert.ok(long.length > REPORT_CHAR_LIMIT)
   const capped = capReport(long)
@@ -252,7 +252,7 @@ test("two tokens with the same trades are not written the same way", () => {
   assert.ok(texts.size >= 4)
 })
 
-test("a long tape fills one report toward 5000 characters and stays under the cap", () => {
+test("a long tape stays a story and does not repeat empty cap ticks", () => {
   const trades: Trade[] = []
   let cap = 100_000
   for (let i = 0; i < 70; i += 1) {
@@ -272,7 +272,14 @@ test("a long tape fills one report toward 5000 characters and stays under the ca
   }
   const text = buildComprehensiveReport(trades, pool, ready)
   assert.ok(text.length <= REPORT_CHAR_LIMIT)
-  assert.ok(text.length >= 4500, `expected a full report, got ${text.length}`)
+  assert.ok(text.length >= 4000, `expected a full story, got ${text.length}`)
+  assert.ok(text.length <= 4500)
+  assert.doesNotMatch(text, /\$0 to \$0/)
+  assert.doesNotMatch(text, /If the crowd|If the book stayed|Don't average|either real for more than a moment|easy to over-explain/)
+  const sentences = text.split(/(?<=[.!?])\s+/)
+  const seen = new Map<string, number>()
+  for (const sentence of sentences) seen.set(sentence, (seen.get(sentence) ?? 0) + 1)
+  for (const [sentence, count] of seen) assert.ok(count < 3, sentence)
   assert.match(text, /cap/i)
   assert.match(text, /pool/i)
   assert.match(text, /holder/i)

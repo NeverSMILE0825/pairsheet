@@ -246,12 +246,12 @@ export const HELP_SECTIONS: HelpSection[] = [
   {
     id: "report",
     title: "Comprehensive report",
-    summary: "One spoken write-up, about 5,000 characters, covering the key factors for this token.",
+    summary: "One spoken story, about 4,500 characters, about what this token actually did.",
     bullets: [
-      "Report is a single piece, not separate sections. Copy puts that whole text on the clipboard. It stays at or under 5,000 characters, and a full tape fills it out toward that length. Timestamps are US Eastern.",
+      "Report is one story. Copy puts that whole text on the clipboard. It stays at or under 4,500 characters. Timestamps are US Eastern.",
       "The writing is everyday spoken English. The voice is tied to the token contract, so two tokens do not get the same sentences with the numbers swapped. Reload the same token and the wording stays put.",
-      "It talks through market cap, pooled quote, holders, buy and sell behaviour, the exchange, and other pools of the same contract. A busy tape also walks the turns in the cap, the pool, and the bigger buys and sells until the length is used up.",
-      "Holders needs Look up Holders. Otherwise the report says that count is empty. Figures round to 2 decimals. The report uses the full loaded tape. Filters do not change it.",
+      "The story covers market cap, pooled quote, holders, buy and sell behaviour, the exchange, and other pools of the same contract. It tells each of those once. It does not replay every small tick to fill the page.",
+      "Holders needs Look up Holders. Otherwise the story says that count is empty. A cap that never leaves the same figure is described once. Figures round to 2 decimals. The report uses the full loaded tape. Filters do not change it.",
     ],
     examples: [
       {
