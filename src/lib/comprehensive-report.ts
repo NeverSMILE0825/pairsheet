@@ -1,4 +1,4 @@
-import { formatDuration, formatReportNumber, formatReportTime, formatReportUsd, REPORT_TIME_ZONE } from "./behaviour-report"
+import { formatReportNumber, formatReportUsd, REPORT_TIME_ZONE } from "./behaviour-report"
 import { shortAddress } from "./format"
 import { toAddressLabel } from "./to-profit"
 import type { RelatedPair } from "./token-pairs"
@@ -44,11 +44,11 @@ function sortByTime(trades: Trade[]): Trade[] {
   })
 }
 
-function series(trades: Trade[], pick: (trade: Trade) => number | null, acceptZero = false): Point[] {
+function series(trades: Trade[], read: (trade: Trade) => number | null, acceptZero = false): Point[] {
   const out: Point[] = []
   for (const trade of sortByTime(trades)) {
     const t = Date.parse(trade.timestamp)
-    const v = pick(trade)
+    const v = read(trade)
     if (!Number.isFinite(t) || v == null || !Number.isFinite(v)) continue
     if (v < 0) continue
     if (v === 0 && !acceptZero) continue
@@ -66,25 +66,77 @@ function usdCompact(value: number | null): string {
   return formatReportUsd(value)
 }
 
-function signedPct(from: number, to: number): string {
-  if (!(from > 0)) return "n/a"
-  const pct = ((to - from) / from) * 100
-  const sign = pct > 0 ? "+" : ""
-  return `${sign}${formatReportNumber(pct)}%`
+function pick(voice: number, options: readonly string[]): string {
+  const index = ((voice % options.length) + options.length) % options.length
+  return options[index]
 }
 
-function multiple(from: number, to: number): string {
-  if (!(from > 0) || !(to >= 0)) return "n/a"
-  return `${formatReportNumber(to / from)}×`
+/** Same token keeps the same voice. A different contract gets a different one. */
+export function reportVoice(pool: Pick<PoolView, "chainId" | "baseAddress" | "baseSymbol">): number {
+  const key = `${pool.chainId}|${pool.baseAddress}|${pool.baseSymbol}`.toLowerCase()
+  let hash = 2166136261
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0) % 6
 }
 
-function signedAmount(value: number): string {
-  const body = formatReportNumber(value)
-  return value > 0 ? `+${body}` : body
+function clock(iso: string, timeZone: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  }).format(date)
 }
 
-function when(point: Point, t0: number, timeZone: string): string {
-  return `${formatReportTime(point.iso, timeZone)} (+${formatDuration((point.t - t0) / 1000)} from the first loaded event)`
+function later(point: Point, t0: number): string {
+  const sec = Math.max(0, (point.t - t0) / 1000)
+  if (sec < 90) return "right at the start"
+  if (sec < 3600) {
+    const minutes = Math.max(1, Math.round(sec / 60))
+    return minutes === 1 ? "about a minute in" : `about ${minutes} minutes in`
+  }
+  if (sec < 36 * 3600) {
+    const hours = Math.max(1, Math.round(sec / 3600))
+    return hours === 1 ? "about an hour in" : `about ${hours} hours in`
+  }
+  const days = Math.max(1, Math.round(sec / 86400))
+  return days === 1 ? "about a day in" : `about ${days} days in`
+}
+
+function spokenDuration(sec: number): string {
+  if (sec < 90) return "about a minute"
+  if (sec < 3600) return `about ${Math.max(1, Math.round(sec / 60))} minutes`
+  const hours = Math.floor(sec / 3600)
+  const minutes = Math.round((sec % 3600) / 60)
+  if (hours < 48) {
+    const hourWord = hours === 1 ? "an hour" : `${hours} hours`
+    if (minutes < 3) return `about ${hourWord}`
+    return `about ${hourWord} and ${minutes} minutes`
+  }
+  const days = Math.max(1, Math.round(sec / 86400))
+  return days === 1 ? "about a day" : `about ${days} days`
+}
+
+function changeWords(from: number, to: number): string {
+  if (!(from > 0)) return "hard to compare"
+  const pct = Math.round(((to - from) / from) * 100)
+  const size = Math.abs(pct)
+  if (size < 8) return "pretty much flat"
+  if (pct > 0) return `up about ${size}%`
+  return `down about ${size}%`
+}
+
+function timesWord(from: number, to: number): string {
+  if (!(from > 0) || !(to > 0)) return "a different size"
+  const times = to / from
+  if (times < 1.15 && times > 0.85) return "about the same"
+  return `about ${formatReportNumber(times)} times`
 }
 
 function quoteLabel(symbol: string): string {
@@ -97,7 +149,7 @@ function dexName(dexId: string): string {
   if (/uniswap/i.test(id) && /v3/i.test(id)) return "Uniswap V3"
   if (/uniswap/i.test(id) && /v2/i.test(id)) return "Uniswap V2"
   if (/uniswap/i.test(id)) return "Uniswap"
-  if (!id) return "DEX"
+  if (!id) return "a DEX"
   return id
     .split(/[-_\s]+/)
     .filter(Boolean)
@@ -105,15 +157,23 @@ function dexName(dexId: string): string {
     .join(" ")
 }
 
-function header(title: string, pool: PoolView): string {
-  return `${title} — ${pool.baseSymbol}/${pool.quoteSymbol} on ${pool.dex}`
+function amount(value: number, unit: string): string {
+  return `${formatReportNumber(value)} ${unit}`
 }
 
-function mcapReport(trades: Trade[], pool: PoolView, t0: number, timeZone: string): string {
+function mcapReport(trades: Trade[], pool: PoolView, t0: number, timeZone: string, voice: number): string {
+  const name = pool.baseSymbol || "This token"
   const points = series(trades, (trade) => num(trade.marketCapUsd))
   if (points.length === 0) {
     return capReport(
-      `${header("Market cap", pool)}\n\nNo priced market cap is on the loaded tape, so this indicator cannot be read yet.`,
+      pick(voice, [
+        `I don't have a market cap for ${name} on these trades.`,
+        `There's no market cap filled in for ${name} yet.`,
+        `${name} never got a price on the rows we loaded, so I can't talk about the cap.`,
+        `The cap is blank for ${name} here.`,
+        `No cap numbers came through for ${name}.`,
+        `I can't say where ${name}'s cap went, because none of these trades have one.`,
+      ]),
     )
   }
   let peak = points[0]
@@ -126,65 +186,194 @@ function mcapReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
   const nearHigh = last.v >= peak.v * 0.8
   const flat = last.v <= first.v * 1.15 && last.v >= first.v * 0.85 && peak.v <= first.v * 1.25
   const grind = peak.t === last.t && last.v >= first.v * 1.5
+  const open = usdCompact(first.v)
+  const high = usdCompact(peak.v)
+  const now = usdCompact(last.v)
+  const whenHigh = later(peak, t0)
+  const grew = timesWord(first.v, peak.v)
+  const fromOpen = changeWords(first.v, last.v)
+  const still = peak.v > 0 ? `about ${Math.round((last.v / peak.v) * 100)}% of that high` : "hard to line up with the high"
+  const at = timeZone ? clock(peak.iso, timeZone) : ""
 
-  let after = ""
+  let rebound = ""
   let trough: Point | null = null
-  let rebound: Point | null = null
+  let bounce: Point | null = null
   for (const point of points) {
     if (point.t <= peak.t) continue
     if (!trough || point.v < trough.v) {
       trough = point
-      rebound = null
-    } else if (!rebound || point.v > rebound.v) rebound = point
+      bounce = null
+    } else if (!bounce || point.v > bounce.v) bounce = point
   }
-  if (trough && rebound && trough.v <= peak.v * 0.5 && rebound.v >= peak.v * 0.8 && rebound.t > trough.t) {
-    after = ` After falling to ${usdCompact(trough.v)}, cap pushed back to ${usdCompact(rebound.v)} at ${when(rebound, t0, timeZone)}.`
+  if (trough && bounce && trough.v <= peak.v * 0.5 && bounce.v >= peak.v * 0.8 && bounce.t > trough.t) {
+    const low = usdCompact(trough.v)
+    const back = usdCompact(bounce.v)
+    rebound =
+      " " +
+      pick(voice, [
+        `It did fall to ${low}, and then it climbed back to ${back}.`,
+        `After ${low}, it came back to ${back}.`,
+        `There was a second push, from ${low} back up to ${back}.`,
+        `Don't miss the bounce. ${low}, then ${back} again.`,
+        `It slipped to ${low} and fought back to ${back}.`,
+        `${name} dipped to ${low} and then got back to ${back}.`,
+      ])
   }
 
-  let shape: string
-  if (flat) shape = "Cap stayed near its open. The distinctive point is how little it moved."
-  else if (grind) shape = "The high is the latest print, so the move on this tape is a grind up rather than a spike."
-  else if (early && gaveBack) shape = "The high came early and most of it was given back. That is a launch spike."
-  else if (early && nearHigh) shape = "The high came early and the latest print is still close to it."
-  else if (gaveBack) shape = "Most of the high is gone by the end of the loaded tape."
-  else if (nearHigh && last.v >= first.v * 2) shape = "Cap is still elevated, close to the high, and well above the open."
-  else shape = `From open to latest the cap is ${signedPct(first.v, last.v)}, and it sits ${formatReportNumber((last.v / peak.v) * 100)}% of the high.`
-
-  return capReport(
-    `${header("Market cap", pool)}\n\n` +
-      `Market cap opened at ${usdCompact(first.v)} (${when(first, t0, timeZone)}), reached ${usdCompact(peak.v)} (${when(peak, t0, timeZone)}, ${multiple(first.v, peak.v)} the open), and the latest print is ${usdCompact(last.v)} (${signedPct(peak.v, last.v)} from the high). ` +
-      shape +
-      after,
-  )
+  let body: string
+  if (flat) {
+    body = pick(voice, [
+      `${name} barely moved. It opened near ${open} and finished near ${now}. The high was only ${high}.`,
+      `The cap just sat there. Open ${open}, high ${high}, last price ${now}.`,
+      `Nothing dramatic in the cap. ${name} started at ${open} and is still around ${now}.`,
+      `If you blink you miss it. ${name} opened at ${open} and ended at ${now}.`,
+      `The cap didn't really go anywhere. ${open} at the start, ${now} at the end.`,
+      `${name}'s cap stayed quiet. About ${open} to start, about ${now} now, and ${high} was as high as it got.`,
+    ])
+  } else if (grind) {
+    body = pick(voice, [
+      `${name} kept climbing. It opened near ${open}, and the latest cap, ${now}, is also the high. That's ${grew} the open.`,
+      `Still going up. Started at ${open}. The last number, ${now}, is the top so far.`,
+      `This one ground higher instead of spiking. ${open} at the start, ${now} on the last trade.`,
+      `The high is the latest trade. ${name} went from ${open} to ${now} and hasn't given it back.`,
+      `You can see it stair-step up. ${open} first, and ${now} is where it is now. That's the high.`,
+      `${name} didn't pop and die. It opened at ${open} and the last cap, ${now}, is the best one on these trades.`,
+    ])
+  } else if (early && gaveBack) {
+    body = pick(voice, [
+      `${name} started around ${open}. ${cap(whenHigh)}, it was up at ${high}, ${grew} the open. It didn't stay there. The last cap is ${now}.`,
+      `Started near ${open}. Hit ${high} ${whenHigh}. Now it's ${now}. It popped early and gave most of it back.`,
+      `This one popped early and then faded. The high was ${high} ${whenHigh}, after opening near ${open}, and the last cap is ${now}.`,
+      `What jumps out is how fast ${name} ran. It went from ${open} to ${high} ${whenHigh}, then gave most of that back and finished near ${now}.`,
+      `If you look at the cap, it opens near ${open}, touches ${high} ${whenHigh}, and ends around ${now}. Most of that early high is gone.`,
+      `${name} had a quick run. ${cap(whenHigh)} it was about ${high}, up from ${open}. That didn't hold. The last number is ${now}. That was around ${at}.`,
+    ])
+  } else if (early && nearHigh) {
+    body = pick(voice, [
+      `${name} jumped early and it's still up there. The high was ${high} ${whenHigh}, from an open of ${open}, and the latest is ${now}.`,
+      `Early pop, and it held. Open ${open}, high ${high} ${whenHigh}, still ${now}.`,
+      `It ran to ${high} ${whenHigh} and didn't really come back. Latest is ${now}, after opening at ${open}.`,
+      `${name} found its high early, ${high}, and the last trade is still close at ${now}.`,
+      `The early high stuck. ${open} to ${high} ${whenHigh}, and we're still around ${now}.`,
+      `${name} got to ${high} ${whenHigh} and is still hanging around ${now}. It opened at ${open}.`,
+    ])
+  } else if (gaveBack) {
+    body = pick(voice, [
+      `${name} did get up to ${high} ${whenHigh}, but most of that is gone. It opened at ${open} and the last cap is ${now}.`,
+      `The high was ${high}. It's ${now} now. Most of the run got given back.`,
+      `It had a real high at ${high} ${whenHigh}, then faded to ${now}. The open was ${open}.`,
+      `Don't let the high fool you. ${high} ${whenHigh}, and then it bled down to ${now}.`,
+      `From ${open} it reached ${high}, and now it's ${now}. The high didn't last.`,
+      `${name} touched ${high} and gave it back. Last cap is ${now}, from an open of ${open}.`,
+    ])
+  } else if (nearHigh && last.v >= first.v * 2) {
+    body = pick(voice, [
+      `${name} is still up a lot. It opened at ${open}, got to ${high}, and the latest ${now} is still close to that high.`,
+      `Still near the top. Open ${open}, high ${high}, last ${now}.`,
+      `The run is mostly intact. ${high} was the high ${whenHigh}, and ${now} is still right there. It opened at ${open}.`,
+      `${name} held its gains. ${open} at the start, ${now} now, and the high was ${high}.`,
+      `You're still looking at a token near its high. ${now} versus a high of ${high}, from ${open}.`,
+      `${name} opened at ${open} and is sitting at ${now}, close to the ${high} high.`,
+    ])
+  } else {
+    body = pick(voice, [
+      `${name} opened at ${open}, reached ${high} ${whenHigh}, and the latest is ${now}. That's ${fromOpen} from the open, and ${still}.`,
+      `Open ${open}. High ${high} ${whenHigh}. Last ${now}. ${cap(fromOpen)} from the start.`,
+      `The cap went from ${open} to a high of ${high}, and it's ${now} on the last trade. That's ${still}.`,
+      `${name} is ${fromOpen} from where it opened. High was ${high} ${whenHigh}. Latest is ${now}.`,
+      `Here's the path. ${open}, then ${high} ${whenHigh}, then ${now}. ${cap(still)}.`,
+      `${name} started at ${open}. The best it did was ${high}. Right now it's ${now}, which is ${fromOpen}.`,
+    ])
+  }
+  return capReport(body + rebound)
 }
 
-function poolReport(trades: Trade[], pool: PoolView, t0: number, timeZone: string): string {
+function cap(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text
+}
+
+function poolReport(trades: Trade[], pool: PoolView, t0: number, timeZone: string, voice: number): string {
   const quote = quoteLabel(pool.quoteSymbol)
+  const name = pool.baseSymbol || "This token"
   const points = series(trades, (trade) => num(trade.quoteReserve), true)
   if (points.length === 0) {
-    return capReport(`${header("Pooled " + quote, pool)}\n\nPooled ${quote} is missing on the loaded tape.`)
+    return capReport(
+      pick(voice, [
+        `I don't have pooled ${quote} on these trades.`,
+        `The ${quote} in the pool isn't filled in.`,
+        `No pool size came through, so I can't say how much ${quote} was sitting there.`,
+        `Pooled ${quote} is blank here.`,
+        `There's no ${quote} balance on the rows we loaded.`,
+        `I can't tell you how much ${quote} was in the pool.`,
+      ]),
+    )
   }
   let peak = points[0]
   for (const point of points) if (point.v > peak.v) peak = point
   const first = points[0]
   const last = points[points.length - 1]
+  const open = amount(first.v, quote)
+  const high = amount(peak.v, quote)
+  const now = amount(last.v, quote)
+  const whenHigh = later(peak, t0)
   const caps = series(trades, (trade) => num(trade.marketCapUsd))
+  const capUp = caps.length >= 2 && caps[caps.length - 1].v > caps[0].v * 1.15
+  const capDown = caps.length >= 2 && caps[caps.length - 1].v < caps[0].v * 0.85
+  const poolUp = first.v > 0 && last.v > first.v * 1.15
+  const poolDown = first.v > 0 && last.v < first.v * 0.85
+  const drained = peak.v > 0 && last.v <= peak.v * 0.15
+
   let link = ""
-  if (caps.length >= 2 && first.v > 0) {
-    const capUp = caps[caps.length - 1].v > caps[0].v * 1.15
-    const capDown = caps[caps.length - 1].v < caps[0].v * 0.85
-    const poolUp = last.v > first.v * 1.15
-    const poolDown = last.v < first.v * 0.85
-    if (capUp && poolDown) link = ` Market cap rose while pooled ${quote} fell, so the pool got thinner as the cap rose.`
-    else if (capDown && poolUp) link = ` Market cap fell while pooled ${quote} rose, so liquidity thickened into a lower cap.`
-    else if (capUp && poolUp) link = ` Pooled ${quote} and market cap rose together.`
-    else if (capDown && poolDown) link = ` Pooled ${quote} and market cap fell together.`
+  if (capUp && poolDown) {
+    link =
+      " " +
+      pick(voice, [
+        `The cap went up, but the pool got thinner. Less ${quote} is in there now.`,
+        `Odd mix. Price up, pool thinner.`,
+        `People paid up while the pool got thinner.`,
+        `Here's the weird bit. The cap rose and the ${quote} pool got thinner.`,
+        `You can see the pool getting thinner even as the cap climbed.`,
+        `${name} got more expensive while the pool got thinner.`,
+      ])
+  } else if (capDown && poolUp) {
+    link =
+      " " +
+      pick(voice, [
+        `The cap fell, but more ${quote} showed up in the pool.`,
+        `Price down, and the pool actually got thicker.`,
+        `Someone added ${quote} while the cap was falling.`,
+        `The pool got deeper even though the cap dropped.`,
+        `More ${quote} is in the pool now, and the cap is lower.`,
+        `${name}'s cap fell while the pool filled up.`,
+      ])
+  } else if (capUp && poolUp) {
+    link =
+      " " +
+      pick(voice, [
+        `The cap and the ${quote} in the pool both went up.`,
+        `Price and pool size rose together.`,
+        `It got more expensive and the pool got deeper. Those moved together.`,
+        `Both the cap and the pooled ${quote} climbed.`,
+        `You're seeing the cap and the pool rise at the same time.`,
+        `${name} went up, and so did the ${quote} sitting in the pool.`,
+      ])
+  } else if (capDown && poolDown) {
+    link =
+      " " +
+      pick(voice, [
+        `The cap and the pooled ${quote} both fell.`,
+        `Price down, pool down. They fell together.`,
+        `The pool shrank while the cap was falling.`,
+        `Both the cap and the ${quote} in the pool headed lower.`,
+        `Cap and pool dropped on the same stretch.`,
+        `${name} got cheaper and the pool got smaller.`,
+      ])
   }
 
   let sharp = ""
   let drop = 0
   let at: Point | null = null
-  for (let i = 1; i < points.length; i++) {
+  for (let i = 1; i < points.length; i += 1) {
     const delta = points[i - 1].v - points[i].v
     if (delta > drop) {
       drop = delta
@@ -192,60 +381,161 @@ function poolReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
     }
   }
   if (at && peak.v > 0 && drop >= peak.v * 0.3) {
-    sharp = ` The sharpest drop was ${formatReportNumber(drop)} ${quote} into the print at ${when(at, t0, timeZone)}.`
+    const hit = amount(drop, quote)
+    const when = clock(at.iso, timeZone)
+    sharp =
+      " " +
+      pick(voice, [
+        `The biggest drop in one go was ${hit}, around ${when}.`,
+        `One move pulled ${hit} out, around ${when}.`,
+        `The pool lost ${hit} in a single step around ${when}.`,
+        `Sharpest hit was ${hit}, around ${when}.`,
+        `You can see one big drop of ${hit} around ${when}.`,
+        `${name}'s pool lost ${hit} all at once, around ${when}.`,
+      ])
   }
 
-  const drained = peak.v > 0 && last.v <= peak.v * 0.15
-  const level = drained
-    ? `The latest pool is ${formatReportNumber(last.v)} ${quote}, about ${formatReportNumber(peak.v > 0 ? (last.v / peak.v) * 100 : 0)}% of the peak. The pool was drained relative to its high.`
-    : `The latest pool is ${formatReportNumber(last.v)} ${quote} (${signedPct(first.v, last.v)} from the open, ${formatReportNumber(peak.v > 0 ? (last.v / peak.v) * 100 : 0)}% of the peak).`
-
-  return capReport(
-    `${header("Pooled " + quote, pool)}\n\n` +
-      `Pooled ${quote} opened at ${formatReportNumber(first.v)} (${when(first, t0, timeZone)}) and peaked at ${formatReportNumber(peak.v)} (${when(peak, t0, timeZone)}). ` +
-      level +
-      sharp +
-      link,
-  )
+  const body = drained
+    ? pick(voice, [
+        `The pool is basically drained compared with its high. It had ${high} ${whenHigh} and the last row only has ${now}. It started at ${open}.`,
+        `Drained. High was ${high}. Now there's ${now}.`,
+        `Almost all the ${quote} left. The pool touched ${high} and finished at ${now}.`,
+        `There isn't much ${quote} left. Peak was ${high}, and now it's ${now}.`,
+        `Look at the pool. ${high} at the fattest point, ${now} now. That's drained.`,
+        `${name}'s pool went from ${open} up to ${high}, and now it's down at ${now}. Most of the ${quote} is gone.`,
+      ])
+    : pick(voice, [
+        `The pool started with ${open}. It got as high as ${high} ${whenHigh}, and the last row has ${now}.`,
+        `Pool size: ${open} at the start, ${high} at the top, ${now} now.`,
+        `There was ${open} in the pool at first. The most we saw was ${high}, and it's ${now} on the last trade.`,
+        `${quote} in the pool went ${open}, then ${high}, then ${now}.`,
+        `You're looking at ${now} in the pool now. It opened at ${open} and peaked at ${high}.`,
+        `${name}'s pool held ${open} first, ${high} at the biggest point, and ${now} at the end.`,
+      ])
+  return capReport(body + sharp + link)
 }
 
-function holdersReport(trades: Trade[], pool: PoolView, t0: number, timeZone: string): string {
+function holdersReport(trades: Trade[], pool: PoolView, t0: number, voice: number): string {
+  const name = pool.baseSymbol || "This token"
   const points = series(trades, (trade) => (trade.holders != null && trade.holders > 0 ? trade.holders : null))
   if (points.length === 0) {
     return capReport(
-      `${header("Holders", pool)}\n\nHolders are empty on this tape. Turn on Look up Holders and load again to read whether wallets grew with the cap or against it.`,
+      pick(voice, [
+        `Holders aren't filled in. Turn on Look up Holders and load again if you want to see whether wallets grew with the cap or against it.`,
+        `No holder counts yet. Look up Holders, then load the pair again.`,
+        `I can't talk about holders until you turn on Look up Holders and reload.`,
+        `Holder column is empty. Use Look up Holders next time you load.`,
+        `We don't have holder numbers. Check Look up Holders and load once more.`,
+        `${name} doesn't have holder counts on these rows. Turn on Look up Holders if you want them.`,
+      ]),
     )
   }
   let peak = points[0]
   for (const point of points) if (point.v > peak.v) peak = point
   const first = points[0]
   const last = points[points.length - 1]
+  const open = formatReportNumber(first.v)
+  const high = formatReportNumber(peak.v)
+  const now = formatReportNumber(last.v)
+  const whenHigh = later(peak, t0)
   const caps = series(trades, (trade) => num(trade.marketCapUsd))
   const holderUp = last.v > first.v * 1.15
   const holderDown = last.v < first.v * 0.85
-  let link = "Holder count and market cap did not have enough priced rows to compare."
-  if (caps.length >= 2) {
-    const capUp = caps[caps.length - 1].v > caps[0].v * 1.15
-    const capDown = caps[caps.length - 1].v < caps[0].v * 0.85
-    if (holderUp && capDown) link = "Wallets kept growing while market cap fell. That split is the distinctive holder signal."
-    else if (holderDown && capUp) link = "Wallets shrank while market cap rose."
-    else if (holderUp && capUp) link = "Holders and market cap rose together."
-    else if (holderDown && capDown) link = "Holders left as market cap fell."
-    else if (!holderUp && !holderDown) link = "Holder count stayed in a tight band while price moved."
-    else link = `Holders ended ${signedPct(first.v, last.v)} from the first counted row.`
+  const capUp = caps.length >= 2 && caps[caps.length - 1].v > caps[0].v * 1.15
+  const capDown = caps.length >= 2 && caps[caps.length - 1].v < caps[0].v * 0.85
+
+  let link: string
+  if (caps.length < 2) {
+    link = pick(voice, [
+      `I don't have enough cap numbers to say if that lined up with price.`,
+      `Not enough priced trades to compare this with the cap.`,
+      `The cap isn't there, so this is just the wallet count.`,
+      `Can't line this up with the cap.`,
+      `Price is missing, so I'm only talking about wallets.`,
+      `${name}'s holder count is here, but the cap isn't, so that's all I can say.`,
+    ])
+  } else if (holderUp && capDown) {
+    link = pick(voice, [
+      `More wallets showed up while the market cap fell. That's the part that stands out.`,
+      `Holders up, cap down. People kept arriving while the price fell.`,
+      `Wallets grew even though the cap was falling.`,
+      `The crowd got bigger while the market cap fell.`,
+      `You picked up holders while the cap was falling.`,
+      `${name} added holders while the market cap fell.`,
+    ])
+  } else if (holderDown && capUp) {
+    link = pick(voice, [
+      `Wallets left while the cap was rising.`,
+      `Fewer holders, higher cap.`,
+      `The cap went up and the holder count went down.`,
+      `People left even as the price rose.`,
+      `Holder count shrank while the cap climbed.`,
+      `${name} got more expensive with fewer holders.`,
+    ])
+  } else if (holderUp && capUp) {
+    link = pick(voice, [
+      `Holders and the cap rose together.`,
+      `More wallets, higher cap. They moved together.`,
+      `The crowd grew while the price was rising.`,
+      `Both the cap and the holder count went up.`,
+      `You're seeing more holders and a higher cap.`,
+      `${name} gained holders while the cap was going up.`,
+    ])
+  } else if (holderDown && capDown) {
+    link = pick(voice, [
+      `Holders left as the cap fell.`,
+      `Fewer wallets, lower cap.`,
+      `People cleared out while the price was dropping.`,
+      `The crowd thinned as the cap fell.`,
+      `Holder count and the cap both headed down.`,
+      `${name} lost holders while the cap was falling.`,
+    ])
+  } else if (!holderUp && !holderDown) {
+    link = pick(voice, [
+      `The holder count stayed in a pretty tight range while the price moved.`,
+      `Wallets didn't really change, even with the price moving.`,
+      `Holder count just sat there.`,
+      `Not many wallets came or went.`,
+      `The crowd size barely moved.`,
+      `${name}'s holder count stayed about the same.`,
+    ])
+  } else {
+    link = pick(voice, [
+      `Holders ended ${changeWords(first.v, last.v)} from the first count.`,
+      `From the first count to the last, holders are ${changeWords(first.v, last.v)}.`,
+      `The wallet count is ${changeWords(first.v, last.v)}.`,
+      `That's ${changeWords(first.v, last.v)} in holders.`,
+      `Holder change from start to finish is ${changeWords(first.v, last.v)}.`,
+      `${name}'s holders are ${changeWords(first.v, last.v)} versus the first row.`,
+    ])
   }
-  return capReport(
-    `${header("Holders", pool)}\n\n` +
-      `Holders opened at ${formatReportNumber(first.v)} (${when(first, t0, timeZone)}), peaked at ${formatReportNumber(peak.v)} (${when(peak, t0, timeZone)}), and the latest count is ${formatReportNumber(last.v)} (${signedPct(first.v, last.v)} from the open). ` +
-      link,
-  )
+
+  const body = pick(voice, [
+    `We started with ${open} holders. The most we saw was ${high} ${whenHigh}, and the last count is ${now}.`,
+    `${open} holders at the start. Peak ${high}. Now ${now}.`,
+    `Holder count went from ${open} to a high of ${high}, and it's ${now} on the last row.`,
+    `First count was ${open}. It touched ${high}, and now it's ${now}.`,
+    `You're at ${now} holders now. It opened at ${open} and peaked at ${high}.`,
+    `${name} had ${open} holders first, ${high} at the busiest count, and ${now} at the end.`,
+  ])
+  return capReport(`${body} ${link}`)
 }
 
-function flowReport(trades: Trade[], pool: PoolView, t0: number, timeZone: string): string {
+function flowReport(trades: Trade[], pool: PoolView, timeZone: string, voice: number): string {
+  const name = pool.baseSymbol || "This token"
   const quote = quoteLabel(pool.quoteSymbol)
   const swaps = sortByTime(trades).filter((trade) => trade.type === "BUY" || trade.type === "SELL")
   if (swaps.length === 0) {
-    return capReport(`${header("Buy / sell", pool)}\n\nThe loaded tape has no buys or sells.`)
+    return capReport(
+      pick(voice, [
+        `There aren't any buys or sells on these rows.`,
+        `No buys and no sells here.`,
+        `I only see liquidity changes, not buys and sells.`,
+        `Nothing to say on buys and sells. There aren't any.`,
+        `These rows don't have buys or sells.`,
+        `${name} doesn't have buy or sell trades in what we loaded.`,
+      ]),
+    )
   }
   const buys = swaps.filter((trade) => trade.type === "BUY")
   const sells = swaps.filter((trade) => trade.type === "SELL")
@@ -253,9 +543,44 @@ function flowReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
   const buyQ = sum(buys)
   const sellQ = sum(sells)
   const net = buyQ - sellQ
-  const gross = buyQ + sellQ
-  const balanced = gross > 0 && Math.abs(net) <= gross * 0.15
-  const flowWord = balanced ? "balanced" : net >= 0 ? "net buying" : "net selling"
+  const counts = pick(voice, [
+    `There were ${formatReportNumber(buys.length)} buys and ${formatReportNumber(sells.length)} sells.`,
+    `${formatReportNumber(buys.length)} buys, ${formatReportNumber(sells.length)} sells.`,
+    `I count ${formatReportNumber(buys.length)} buys and ${formatReportNumber(sells.length)} sells.`,
+    `Buys: ${formatReportNumber(buys.length)}. Sells: ${formatReportNumber(sells.length)}.`,
+    `You're looking at ${formatReportNumber(buys.length)} buys against ${formatReportNumber(sells.length)} sells.`,
+    `${name} had ${formatReportNumber(buys.length)} buys and ${formatReportNumber(sells.length)} sells.`,
+  ])
+  const came = amount(buyQ, quote)
+  const left = amount(sellQ, quote)
+  const moved =
+    Math.abs(net) <= (buyQ + sellQ) * 0.15 && buyQ + sellQ > 0
+      ? pick(voice, [
+          `Buys brought in ${came} and sells took out ${left}, so it pretty much balanced.`,
+          `In ${came}, out ${left}. Close to a wash.`,
+          `About the same ${quote} came in as went out. ${came} bought, ${left} sold.`,
+          `${came} in on buys, ${left} out on sells. Roughly even.`,
+          `The ${quote} in and the ${quote} out are close. ${came} versus ${left}.`,
+          `${name} took in ${came} and paid out ${left}. That's close.`,
+        ])
+      : net >= 0
+        ? pick(voice, [
+            `Buys brought in ${came} and sells took out ${left}, so about ${amount(net, quote)} stayed in.`,
+            `More came in than left. ${came} bought, ${left} sold.`,
+            `Buying was heavier. ${came} in, ${left} out.`,
+            `${came} came in on buys. ${left} left on sells. The pool kept some.`,
+            `You had more buying. ${came} in versus ${left} out.`,
+            `${name} saw ${came} bought and only ${left} sold.`,
+          ])
+        : pick(voice, [
+            `Buys brought in ${came} and sells took out ${left}, so about ${amount(Math.abs(net), quote)} left.`,
+            `More went out than came in. ${left} sold, ${came} bought.`,
+            `Selling was heavier. ${left} out, ${came} in.`,
+            `${left} left on sells. Only ${came} came in on buys.`,
+            `You had more selling. ${left} out versus ${came} in.`,
+            `${name} paid out ${left} and only took in ${came}.`,
+          ])
+
   const caps = series(trades, (trade) => num(trade.marketCapUsd))
   const peakPoint = caps.length ? caps.reduce((best, point) => (point.v > best.v ? point : best)) : null
   let split = ""
@@ -268,20 +593,49 @@ function flowReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
     const after = swaps.filter((trade) => Date.parse(trade.timestamp) > peakPoint.t)
     const beforeNet = sum(before.filter((trade) => trade.type === "BUY")) - sum(before.filter((trade) => trade.type === "SELL"))
     const afterNet = sum(after.filter((trade) => trade.type === "BUY")) - sum(after.filter((trade) => trade.type === "SELL"))
-    const flipped = beforeNet > 0 && afterNet < 0
-    split = flipped
-      ? ` Before the market-cap high, net flow was ${signedAmount(beforeNet)} ${quote}. After the high it flipped to ${signedAmount(afterNet)} ${quote}. Selling took over once the cap peaked.`
-      : ` Before the market-cap high, net flow was ${signedAmount(beforeNet)} ${quote}. After the high it was ${signedAmount(afterNet)} ${quote}.`
+    if (beforeNet > 0 && afterNet < 0) {
+      split =
+        " " +
+        pick(voice, [
+          `Before the high, ${quote} was still coming in. After the high it flipped, and selling took over.`,
+          `Buys led into the high. Then it flipped. Selling took over.`,
+          `The switch is the story. It flipped after the high, and selling took over from there.`,
+          `Once the cap topped, selling took over. Before that, buys had the lead. It flipped.`,
+          `You can see it flip. Buying into the high, then selling took over.`,
+          `${name} was getting bought up to the high. After that it flipped, and selling took over.`,
+        ])
+    } else {
+      const beforeWords = beforeNet >= 0 ? `${amount(beforeNet, quote)} came in before the high` : `${amount(Math.abs(beforeNet), quote)} left before the high`
+      const afterWords = afterNet >= 0 ? `${amount(afterNet, quote)} came in after it` : `${amount(Math.abs(afterNet), quote)} left after it`
+      split =
+        " " +
+        pick(voice, [
+          `${cap(beforeWords)}, and ${afterWords}.`,
+          `Before the high: ${beforeWords}. After: ${afterWords}.`,
+          `Split it at the high. ${cap(beforeWords)}. ${cap(afterWords)}.`,
+          `Up to the high, ${beforeWords}. Later, ${afterWords}.`,
+          `If you cut it at the high, ${beforeWords}, and ${afterWords}.`,
+          `On ${name}, ${beforeWords}. Then ${afterWords}.`,
+        ])
+    }
   }
 
-  const sellSizes = sells.map((trade) => num(trade.quoteAmount)).filter((value): value is number => value != null && value > 0)
-  sellSizes.sort((a, b) => a - b)
+  const sellSizes = sells.map((trade) => num(trade.quoteAmount)).filter((value): value is number => value != null && value > 0).sort((a, b) => a - b)
   let outlier = ""
   if (sellSizes.length >= 4) {
     const med = sellSizes[Math.floor((sellSizes.length - 1) / 2)]
     const max = sellSizes[sellSizes.length - 1]
     if (med > 0 && max >= med * 4) {
-      outlier = ` The largest sell was ${formatReportNumber(max)} ${quote}, about ${formatReportNumber(max / med)}× the typical sell.`
+      outlier =
+        " " +
+        pick(voice, [
+          `One sell was way bigger than the rest, ${amount(max, quote)}, about ${formatReportNumber(max / med)} times a normal sell.`,
+          `Biggest sell was ${amount(max, quote)}. That's about ${formatReportNumber(max / med)} times the usual one.`,
+          `Most sells were small. One was ${amount(max, quote)}.`,
+          `There's a standout sell of ${amount(max, quote)}.`,
+          `You can spot one huge sell, ${amount(max, quote)}.`,
+          `${name} had one sell of ${amount(max, quote)} that dwarfs the others.`,
+        ])
     }
   }
 
@@ -289,7 +643,7 @@ function flowReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
   let longest = 0
   let quietStart = ""
   let quietEnd = ""
-  for (let i = 1; i < swaps.length; i++) {
+  for (let i = 1; i < swaps.length; i += 1) {
     const gap = (Date.parse(swaps[i].timestamp) - Date.parse(swaps[i - 1].timestamp)) / 1000
     if (gap > longest) {
       longest = gap
@@ -298,7 +652,19 @@ function flowReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
     }
   }
   if (longest >= 30 * 60) {
-    quiet = ` The longest quiet stretch was ${formatDuration(longest)}, from ${formatReportTime(quietStart, timeZone)} to ${formatReportTime(quietEnd, timeZone)}.`
+    const span = spokenDuration(longest)
+    const from = clock(quietStart, timeZone)
+    const to = clock(quietEnd, timeZone)
+    quiet =
+      " " +
+      pick(voice, [
+        `The longest quiet stretch was ${span}, from ${from} to ${to}.`,
+        `It went quiet for ${span}. That ran from ${from} to ${to}.`,
+        `There was a long quiet stretch, ${span}, between ${from} and ${to}.`,
+        `Nothing traded for ${span}. That quiet stretch was ${from} to ${to}.`,
+        `Trading goes quiet for ${span}, ${from} until ${to}.`,
+        `${name} sat quiet for ${span}, from ${from} to ${to}.`,
+      ])
   }
 
   const marked = swaps.filter((trade) => trade.dextoolsBot === true || trade.dextoolsBot === false)
@@ -306,26 +672,54 @@ function flowReport(trades: Trade[], pool: PoolView, t0: number, timeZone: strin
   if (marked.length > 0) {
     const botCount = marked.filter((trade) => trade.dextoolsBot === true).length
     const share = (botCount / marked.length) * 100
+    const count = `${formatReportNumber(botCount)} of ${formatReportNumber(marked.length)}`
     bots =
-      share >= 50
-        ? ` Bot / Smart contract swaps are the majority (${formatReportNumber(botCount)} of ${formatReportNumber(marked.length)}, ${formatReportNumber(share)}%).`
+      " " +
+      (share >= 50
+        ? pick(voice, [
+            `Most of the swaps are marked as a bot or a smart contract. That's ${count}.`,
+            `Bots and smart contracts did most of these trades. ${count}.`,
+            `You'll see a bot or smart contract mark on most swaps. ${count}.`,
+            `A lot of this is bots. ${count} are marked bot or smart contract, and that's the majority.`,
+            `The bot marks are everywhere. Most swaps, ${count}, carry a bot or smart contract flag.`,
+            `If you count the bot and smart contract marks, they're the majority. ${count}.`,
+          ])
         : share >= 15
-          ? ` Bot / Smart contract marks are a real slice of the tape (${formatReportNumber(botCount)} of ${formatReportNumber(marked.length)}, ${formatReportNumber(share)}%).`
-          : ` Bot / Smart contract marks are rare here (${formatReportNumber(botCount)} of ${formatReportNumber(marked.length)}).`
+          ? pick(voice, [
+              `Some of these are bots or smart contracts, ${count}, but not most of them.`,
+              `${count} swaps are marked bot or smart contract. That's a real slice, not the whole thing.`,
+              `Bots show up, ${count}, and plenty of swaps are still unmarked.`,
+              `You'll find bot or smart contract marks on ${count} swaps.`,
+              `Bot marks are mixed in. ${count}.`,
+              `${name} has bot or smart contract marks on ${count} swaps.`,
+            ])
+          : pick(voice, [
+              `Bot or smart contract marks are rare. Only ${count}.`,
+              `Almost none of these are marked as bots. ${count}.`,
+              `A bot mark is unusual here. Just ${count}.`,
+              `Hardly any bot or smart contract marks. ${count}.`,
+              `You won't see many bot flags. ${count}.`,
+              `${name} only has ${count} swaps marked bot or smart contract.`,
+            ]))
   }
 
-  return capReport(
-    `${header("Buy / sell", pool)}\n\n` +
-      `${formatReportNumber(buys.length)} buys brought in ${formatReportNumber(buyQ)} ${quote} and ${formatReportNumber(sells.length)} sells took out ${formatReportNumber(sellQ)} ${quote}. ` +
-      `Net flow is ${signedAmount(net)} ${quote} (${flowWord}).` +
-      split +
-      outlier +
-      quiet +
-      bots,
-  )
+  const parts = [counts, moved + split, outlier, quiet, bots].filter((part) => part.trim())
+  if (voice === 1 || voice === 3) parts.reverse()
+  if (voice === 2) {
+    const lead = parts.find((part) => /flipped|quiet|bot|bigger/.test(part))
+    if (lead) {
+      const rest = parts.filter((part) => part !== lead)
+      return capReport(`${lead} ${rest.join(" ")}`.replace(/\s+/g, " ").trim())
+    }
+  }
+  return capReport(parts.join(" ").replace(/\s+/g, " ").trim())
 }
 
-function exchangeReport(trades: Trade[], pool: PoolView): string {
+function exchangeReport(trades: Trade[], pool: PoolView, voice: number): string {
+  const name = pool.baseSymbol || "This token"
+  const quote = quoteLabel(pool.quoteSymbol)
+  const where = `${name}/${quote} on ${pool.dex}, ${pool.chainName}`
+  const pair = shortAddress(pool.address)
   const swaps = trades.filter((trade) => trade.type === "BUY" || trade.type === "SELL")
   const counts = new Map<string, number>()
   for (const trade of swaps) {
@@ -335,78 +729,212 @@ function exchangeReport(trades: Trade[], pool: PoolView): string {
   }
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1])
   const known = ranked.reduce((total, [, count]) => total + count, 0)
-  let path = "Transaction To addresses were not stored on these swaps, so the path is the pool DEX itself."
-  if (known > 0 && ranked.length > 0) {
+  let path: string
+  if (known === 0 || ranked.length === 0) {
+    path = pick(voice, [
+      `We don't have the To address on these swaps, so all I can say is they happened on ${pool.dex}.`,
+      `No router showed up on the trades. It's just ${pool.dex}.`,
+      `The contract these swaps were sent to isn't filled in.`,
+      `I can't see which router people used.`,
+      `To addresses are blank, so the exchange is just ${pool.dex}.`,
+      `${name}'s swaps don't say which contract they were sent to.`,
+    ])
+  } else {
     const [topLabel, topCount] = ranked[0]
-    const share = (topCount / known) * 100
+    const share = Math.round((topCount / known) * 100)
+    const next = ranked.length > 1 ? ranked[1] : null
     path =
       share >= 70
-        ? `${formatReportNumber(share)}% of swaps with a known To address (${formatReportNumber(topCount)} of ${formatReportNumber(known)}) went through ${topLabel}.`
-        : `Swaps were spread across ${formatReportNumber(ranked.length)} contracts. The busiest was ${topLabel} at ${formatReportNumber(share)}% (${formatReportNumber(topCount)} of ${formatReportNumber(known)}).`
-    if (ranked.length > 1 && share >= 70) {
-      path += ` Next was ${ranked[1][0]} (${formatReportNumber(ranked[1][1])} swaps).`
+        ? pick(voice, [
+            `Almost everything went through ${topLabel}. That's ${formatReportNumber(topCount)} of ${formatReportNumber(known)} swaps, about ${share}%.`,
+            `${topLabel} did the heavy lifting. About ${share}% of the swaps went there.`,
+            `People mostly used ${topLabel}. ${formatReportNumber(topCount)} swaps, about ${share}%.`,
+            `One router dominates. ${topLabel}, about ${share}% of the swaps we can see.`,
+            `If you look at where the swaps were sent, it's ${topLabel} about ${share}% of the time.`,
+            `${name} mostly traded through ${topLabel}. About ${share}%.`,
+          ])
+        : pick(voice, [
+            `The swaps were spread around. The busiest stop was ${topLabel}, about ${share}% of them.`,
+            `No single router owns this. ${topLabel} leads with about ${share}%.`,
+            `People used ${formatReportNumber(ranked.length)} different contracts. ${topLabel} was the most common, about ${share}%.`,
+            `It's mixed. ${topLabel} is first at about ${share}%, and the rest is scattered.`,
+            `You won't find one router doing all of it. ${topLabel} has about ${share}%.`,
+            `${name}'s trades bounced around. ${topLabel} was the busiest, about ${share}%.`,
+          ])
+    if (next && share >= 70) {
+      path += pick(voice, [
+        ` Next up was ${next[0]}.`,
+        ` ${next[0]} was a distant second.`,
+        ` After that, ${next[0]}.`,
+        ` ${next[0]} picked up the leftovers.`,
+        ` Then ${next[0]}.`,
+        ` ${next[0]} was next.`,
+      ])
     }
   }
-  const created = pool.createdAt ? ` Pool created ${formatReportTime(pool.createdAt)}.` : ""
-  return capReport(
-    `${header("Exchange", pool)}\n\n` +
-      `This tape is ${pool.baseSymbol}/${pool.quoteSymbol} on ${pool.dex}, ${pool.chainName}, pair ${shortAddress(pool.address)}.` +
-      created +
-      ` ${path}`,
-  )
+  const born = pool.createdAt
+    ? " " +
+      pick(voice, [
+        `The pool showed up ${clock(pool.createdAt, REPORT_TIME_ZONE)}.`,
+        `Created around ${clock(pool.createdAt, REPORT_TIME_ZONE)}.`,
+        `It was created ${clock(pool.createdAt, REPORT_TIME_ZONE)}.`,
+        `Birthday is ${clock(pool.createdAt, REPORT_TIME_ZONE)}.`,
+        `This pool started ${clock(pool.createdAt, REPORT_TIME_ZONE)}.`,
+        `${name}'s pool was created ${clock(pool.createdAt, REPORT_TIME_ZONE)}.`,
+      ])
+    : ""
+  const intro = pick(voice, [
+    `This is ${where}. The pair is ${pair}.`,
+    `${where}. Pair ${pair}.`,
+    `We're on ${where}, pair ${pair}.`,
+    `${name} here is ${quote} on ${pool.dex}. ${pool.chainName}. Pair ${pair}.`,
+    `The market is ${where}. Pair address ends in ${pair}.`,
+    `${name}/${quote} lives on ${pool.dex}, ${pool.chainName}. Pair ${pair}.`,
+  ])
+  return capReport(`${intro}${born} ${path}`)
 }
 
 function samePair(pair: RelatedPair, pool: PoolView): boolean {
   return pair.pairAddress.toLowerCase() === pool.address.toLowerCase()
 }
 
-function pairsReport(pool: PoolView, lookup: PairLookup): string {
-  const title = header("Other pools of this contract", pool)
+function describeOther(pair: RelatedPair, pool: PoolView, voice: number): string {
+  const label = pair.tokenIsQuote
+    ? `${pair.baseSymbol}/${pair.quoteSymbol}, where ${pool.baseSymbol} is the quote side`
+    : `${pair.baseSymbol}/${pair.quoteSymbol}`
+  const dex = dexName(pair.dexId)
+  const liq = usdCompact(pair.liquidityUsd)
+  const vol = pair.volumeH24 != null ? ` About ${usdCompact(pair.volumeH24)} traded there in the last day.` : ""
+  return pick(voice, [
+    `There's also ${label} on ${dex}, with about ${liq} in the pool.${vol}`,
+    `${label} on ${dex} has about ${liq} pooled.${vol}`,
+    `Another one is ${label} on ${dex}, around ${liq}.${vol}`,
+    `You can also find ${label} on ${dex}. That pool is about ${liq}.${vol}`,
+    `${dex} has ${label} with about ${liq} sitting in it.${vol}`,
+    `Look at ${label} on ${dex} too. About ${liq} is pooled there.${vol}`,
+  ])
+}
+
+function pairsReport(pool: PoolView, lookup: PairLookup, voice: number): string {
+  const name = pool.baseSymbol || "This token"
+  const contract = pool.baseAddress
   if (lookup.status === "loading") {
-    return capReport(`${title}\n\nOther pools for contract ${pool.baseAddress} are still loading.`)
+    return capReport(
+      pick(voice, [
+        `Still checking other pools for ${contract}.`,
+        `Hang on, I'm still looking up other pools for this contract.`,
+        `Other pools for ${name} are still loading.`,
+        `Give me a second. I'm checking where else ${contract} trades.`,
+        `Looking up the other pools now.`,
+        `I'm still fetching the other markets for ${name}.`,
+      ]),
+    )
   }
   if (lookup.status === "unavailable") {
     return capReport(
-      `${title}\n\nDexScreener did not return pools for contract ${pool.baseAddress}. The relationship to other pairs of this CA could not be read.`,
+      pick(voice, [
+        `I couldn't load the other pools for ${contract} from DexScreener.`,
+        `DexScreener didn't answer, so I can't see the other pools for this contract.`,
+        `The other-pool lookup failed for ${contract}.`,
+        `No luck reaching DexScreener for ${name}'s other pools.`,
+        `I tried to find other pools for ${contract} and DexScreener didn't come back.`,
+        `${name}'s other pools didn't load.`,
+      ]),
     )
   }
   const pairs = lookup.pairs
   if (pairs.length === 0) {
-    return capReport(`${title}\n\nNo indexed pool was found for contract ${pool.baseAddress}.`)
+    return capReport(
+      pick(voice, [
+        `DexScreener doesn't show a pool for ${contract}.`,
+        `No other market turned up for ${contract}.`,
+        `I couldn't find a listed pool for this contract.`,
+        `Nothing came back for ${contract}.`,
+        `DexScreener has no pool on file for ${name}.`,
+        `${name} doesn't show a listed pool under ${contract}.`,
+      ]),
+    )
   }
   const here = pairs.find((pair) => samePair(pair, pool)) ?? null
   const others = pairs.filter((pair) => !samePair(pair, pool))
   const totalLiq = pairs.reduce((sum, pair) => sum + (pair.liquidityUsd ?? 0), 0)
   const hereLiq = here?.liquidityUsd ?? null
-  const share = hereLiq != null && totalLiq > 0 ? (hereLiq / totalLiq) * 100 : null
+  const share = hereLiq != null && totalLiq > 0 ? Math.round((hereLiq / totalLiq) * 100) : null
   const deeper = others.find((pair) => (pair.liquidityUsd ?? 0) > (hereLiq ?? 0))
   let role: string
   if (!here) {
-    role = `The loaded pair ${shortAddress(pool.address)} is not in the indexed set. ${formatReportNumber(pairs.length)} other pools were returned for ${pool.baseAddress}.`
+    role = pick(voice, [
+      `This pair isn't in the DexScreener list. It did find ${formatReportNumber(pairs.length)} other pools for ${contract}.`,
+      `DexScreener doesn't list this exact pair. It lists ${formatReportNumber(pairs.length)} others for ${contract}.`,
+      `Our pair is missing from the index. ${formatReportNumber(pairs.length)} other pools came back for ${contract}.`,
+      `I can't see this pair in the list. ${contract} does have ${formatReportNumber(pairs.length)} other pools.`,
+      `This market isn't in what DexScreener sent. There are ${formatReportNumber(pairs.length)} other pools for ${contract}.`,
+      `The pair we loaded isn't on DexScreener's list. They still show ${formatReportNumber(pairs.length)} pools for ${contract}.`,
+    ])
   } else if (others.length === 0) {
-    role = `Contract ${pool.baseAddress} has one indexed pool: this ${here.baseSymbol}/${here.quoteSymbol} market on ${dexName(here.dexId)} with ${usdCompact(here.liquidityUsd)} liquidity.`
+    role = pick(voice, [
+      `This is the only pool DexScreener shows for ${contract}. It's ${here.baseSymbol}/${here.quoteSymbol} on ${dexName(here.dexId)}, with about ${usdCompact(here.liquidityUsd)} in it.`,
+      `${contract} has one home. The only pool is this ${here.baseSymbol}/${here.quoteSymbol} market, about ${usdCompact(here.liquidityUsd)}.`,
+      `Nowhere else. This is the only pool DexScreener has for ${contract}, about ${usdCompact(here.liquidityUsd)}.`,
+      `Just this one. ${here.baseSymbol}/${here.quoteSymbol} on ${dexName(here.dexId)} is the only pool for ${contract}.`,
+      `You won't find a second pool. This is the only pool for ${contract}, with about ${usdCompact(here.liquidityUsd)}.`,
+      `This is the only pool ${name} has on DexScreener. Contract ${contract}, about ${usdCompact(here.liquidityUsd)}.`,
+    ])
   } else if (deeper) {
-    const side = deeper.tokenIsQuote ? `${deeper.baseSymbol}/${deeper.quoteSymbol} (this token is the quote)` : `${deeper.baseSymbol}/${deeper.quoteSymbol}`
-    role = `Contract ${pool.baseAddress} trades in more than one pool, and this pair is a side pool. ${side} on ${dexName(deeper.dexId)} is deeper at ${usdCompact(deeper.liquidityUsd)} liquidity, versus ${usdCompact(hereLiq)} here${share != null ? ` (${formatReportNumber(share)}% of indexed liquidity)` : ""}.`
+    const bigger = deeper.tokenIsQuote
+      ? `${deeper.baseSymbol}/${deeper.quoteSymbol}, where ${name} is the quote`
+      : `${deeper.baseSymbol}/${deeper.quoteSymbol}`
+    const pct = share != null ? ` This one is about ${share}% of the liquidity they list.` : ""
+    role = pick(voice, [
+      `Contract ${contract} trades in more than one pool, and this is a side pool. ${bigger} on ${dexName(deeper.dexId)} is bigger, about ${usdCompact(deeper.liquidityUsd)} versus ${usdCompact(hereLiq)} here.${pct}`,
+      `This is a side pool. The real size is ${bigger} on ${dexName(deeper.dexId)}, about ${usdCompact(deeper.liquidityUsd)}. We're at ${usdCompact(hereLiq)}. Contract ${contract}.${pct}`,
+      `Don't treat this as the main pool. ${bigger} on ${dexName(deeper.dexId)} has about ${usdCompact(deeper.liquidityUsd)}, and this side pool has ${usdCompact(hereLiq)}. Contract ${contract}.${pct}`,
+      `Bigger money is elsewhere. ${bigger} on ${dexName(deeper.dexId)} holds about ${usdCompact(deeper.liquidityUsd)}. This side pool has ${usdCompact(hereLiq)}. That's contract ${contract}.${pct}`,
+      `If you're comparing pools, this is a side pool. ${bigger} is deeper at about ${usdCompact(deeper.liquidityUsd)}, against ${usdCompact(hereLiq)} here. Contract ${contract}.${pct}`,
+      `${name} has a bigger pool than this one. ${bigger} on ${dexName(deeper.dexId)} has about ${usdCompact(deeper.liquidityUsd)}. This side pool has ${usdCompact(hereLiq)}. Contract ${contract}.${pct}`,
+    ])
   } else {
-    role = `This ${here.baseSymbol}/${here.quoteSymbol} pool on ${dexName(here.dexId)} is the deepest indexed market for ${pool.baseAddress}, with ${usdCompact(hereLiq)} liquidity${share != null ? ` (${formatReportNumber(share)}% of ${usdCompact(totalLiq)} across ${formatReportNumber(pairs.length)} pools)` : ""}.`
+    const pct = share != null ? ` That's about ${share}% of ${usdCompact(totalLiq)} across ${formatReportNumber(pairs.length)} pools.` : ""
+    role = pick(voice, [
+      `This is the main pool for ${contract}. About ${usdCompact(hereLiq)} sits here.${pct}`,
+      `Deepest market is this one. ${usdCompact(hereLiq)} for ${contract}.${pct}`,
+      `Most of the liquidity is here. About ${usdCompact(hereLiq)} in this pool for ${contract}.${pct}`,
+      `This is where the size is. ${usdCompact(hereLiq)} on this pair, contract ${contract}.${pct}`,
+      `If you want the deep pool, you're already on it. About ${usdCompact(hereLiq)}. Contract ${contract}.${pct}`,
+      `${name}'s biggest pool is this one, about ${usdCompact(hereLiq)}. Contract ${contract}.${pct}`,
+    ])
   }
 
-  const listed = others.slice(0, 5)
-  const lines = listed.map((pair) => {
-    const side = pair.tokenIsQuote ? `${pair.baseSymbol}/${pair.quoteSymbol}, token is quote` : `${pair.baseSymbol}/${pair.quoteSymbol}`
-    const vol = pair.volumeH24 != null ? `, 24h volume ${usdCompact(pair.volumeH24)}` : ""
-    return `${side} on ${dexName(pair.dexId)} (${pair.chainId || pool.chainName}), ${usdCompact(pair.liquidityUsd)} liquidity${vol}, pair ${shortAddress(pair.pairAddress)}.`
-  })
-  const extra = others.length > listed.length ? ` ${formatReportNumber(others.length - listed.length)} more indexed pools are not listed here.` : ""
-  const truncated = pairs.length >= 30 ? " DexScreener returned 30 pools, so quieter markets may be missing from this list." : ""
-  const body = lines.length ? ` Other pools: ${lines.join(" ")}` : ""
-  return capReport(`${title}\n\n${role}${body}${extra}${truncated}`)
+  const listed = others.slice(0, 5).map((pair) => describeOther(pair, pool, voice))
+  const extra =
+    others.length > listed.length
+      ? pick(voice, [
+          ` ${formatReportNumber(others.length - listed.length)} more pools aren't written out.`,
+          ` There are ${formatReportNumber(others.length - listed.length)} more I didn't spell out.`,
+          ` Plus ${formatReportNumber(others.length - listed.length)} smaller ones.`,
+          ` I'm leaving ${formatReportNumber(others.length - listed.length)} more off this note.`,
+          ` Another ${formatReportNumber(others.length - listed.length)} pools exist beyond these.`,
+          ` ${name} has ${formatReportNumber(others.length - listed.length)} more pools than the ones above.`,
+        ])
+      : ""
+  const truncated =
+    pairs.length >= 30
+      ? pick(voice, [
+          ` DexScreener only sent 30 pools, so some quieter ones might be missing.`,
+          ` That's the top of a 30-pool list. Smaller markets might be left out.`,
+          ` We got 30 pools back. There could be more that didn't make the list.`,
+          ` Thirty pools is the cutoff we received.`,
+          ` DexScreener stopped at 30, so don't assume that's every pool.`,
+          ` ${name} may have more pools than these 30.`,
+        ])
+      : ""
+  const body = listed.length ? ` ${listed.join(" ")}` : ""
+  return capReport(`${role}${body}${extra}${truncated}`)
 }
 
 /**
- * One short report per indicator. Each text is at most {@link REPORT_CHAR_LIMIT} characters.
- * Figures describe what is distinctive on this tape, using the full load (filters do not apply).
+ * Six short reports. The voice is chosen from the token, so two contracts are not written the same way.
+ * Each text is at most {@link REPORT_CHAR_LIMIT} characters and uses the full load. Filters do not apply.
  */
 export function buildComprehensiveReports(
   trades: Trade[],
@@ -414,14 +942,15 @@ export function buildComprehensiveReports(
   lookup: PairLookup,
   timeZone = REPORT_TIME_ZONE,
 ): TokenReport[] {
+  const voice = reportVoice(pool)
   const timed = trades.filter((trade) => Number.isFinite(Date.parse(trade.timestamp)))
   const t0 = timed.length ? Math.min(...timed.map((trade) => Date.parse(trade.timestamp))) : Date.now()
   return [
-    { id: "mcap", title: "Market cap", text: mcapReport(timed, pool, t0, timeZone) },
-    { id: "pool", title: `Pooled ${quoteLabel(pool.quoteSymbol)}`, text: poolReport(timed, pool, t0, timeZone) },
-    { id: "holders", title: "Holders", text: holdersReport(timed, pool, t0, timeZone) },
-    { id: "flow", title: "Buy / sell", text: flowReport(timed, pool, t0, timeZone) },
-    { id: "exchange", title: "Exchange", text: exchangeReport(timed, pool) },
-    { id: "pairs", title: "Same contract", text: pairsReport(pool, lookup) },
+    { id: "mcap", title: "Market cap", text: mcapReport(timed, pool, t0, timeZone, voice) },
+    { id: "pool", title: `Pooled ${quoteLabel(pool.quoteSymbol)}`, text: poolReport(timed, pool, t0, timeZone, voice) },
+    { id: "holders", title: "Holders", text: holdersReport(timed, pool, t0, voice) },
+    { id: "flow", title: "Buy / sell", text: flowReport(timed, pool, timeZone, voice) },
+    { id: "exchange", title: "Exchange", text: exchangeReport(timed, pool, voice) },
+    { id: "pairs", title: "Same contract", text: pairsReport(pool, lookup, voice) },
   ]
 }

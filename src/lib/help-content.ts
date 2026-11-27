@@ -249,7 +249,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     summary: "Six short reports on what is distinctive about this token. Each one stays within 5,000 characters.",
     bullets: [
       "Report opens six separate write-ups: Market cap, Pooled quote, Holders, Buy / sell, Exchange, and other pools of the same contract. Copy sits on each report. Timestamps are US Eastern.",
-      "Each report is capped at 5,000 characters. They describe the shape of this tape (a launch spike, a drained pool, wallets rising while cap falls), not a window-by-window buy/sell log.",
+      "Each report is capped at 5,000 characters and written in everyday spoken English. The voice is tied to the token contract, so two tokens do not get the same sentences with the numbers swapped. Reload the same token and the wording stays put.",
       "Market cap uses the first, peak, and latest prints. Pooled quote is the pool column, including whether it thinned or thickened as the cap moved. Holders needs Look up Holders; otherwise that report says the count is empty.",
       "Buy / sell is net quote flow, whether flow flipped after the market-cap high, an outsized sell, the longest quiet stretch, and the Bot / Smart contract share when those marks are loaded.",
       "Exchange is the DEX, chain, and which transaction To address carried the swaps. Same contract asks DexScreener for every indexed pool of this token on the chain and says whether this pair is the deepest market or a side pool.",

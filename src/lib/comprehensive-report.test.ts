@@ -4,6 +4,7 @@ import {
   REPORT_CHAR_LIMIT,
   buildComprehensiveReports,
   capReport,
+  reportVoice,
   type PairLookup,
 } from "./comprehensive-report"
 import type { PoolView, Trade } from "./types"
@@ -162,13 +163,14 @@ test("reports describe a launch spike, holder split, flow flip, and a side pool"
     assert.ok(report.text.length > 0, report.id)
   }
   const byId = Object.fromEntries(reports.map((report) => [report.id, report.text]))
-  assert.match(byId.mcap, /launch spike/i)
   assert.match(byId.mcap, /\$800K/)
-  assert.match(byId.holders, /growing while market cap fell/i)
+  assert.match(byId.mcap, /gave most|didn't stay|faded|didn't hold|early high is gone|popped early/i)
+  assert.match(byId.holders, /while the market cap fell|while the price fell|cap was falling/i)
   assert.match(byId.flow, /flipped/i)
-  assert.match(byId.flow, /Selling took over/)
-  assert.match(byId.flow, /Bot \/ Smart contract swaps are the majority/)
-  assert.match(byId.flow, /longest quiet stretch/i)
+  assert.match(byId.flow, /selling took over/i)
+  assert.match(byId.flow, /bot|smart contract/i)
+  assert.match(byId.flow, /most|majority/i)
+  assert.match(byId.flow, /quiet/i)
   assert.match(byId.exchange, /Uniswap Universal Router/)
   assert.match(byId.pairs, /side pool/i)
   assert.match(byId.pairs, /USDC/)
@@ -222,7 +224,37 @@ test("the only indexed pool is reported as the sole market", () => {
       },
     ],
   }).find((report) => report.id === "pairs")?.text
-  assert.match(text ?? "", /one indexed pool/i)
+  assert.match(text ?? "", /only pool/i)
+})
+
+test("two tokens with the same trades are not written the same way", () => {
+  const trades = [
+    trade({
+      id: "a",
+      type: "BUY",
+      timestamp: "2026-11-26T15:00:00.000Z",
+      marketCapUsd: "100000",
+      quoteReserve: "5",
+      quoteAmount: "1",
+    }),
+    trade({
+      id: "b",
+      type: "BUY",
+      timestamp: "2026-11-26T16:00:00.000Z",
+      marketCapUsd: "250000",
+      quoteReserve: "1",
+      quoteAmount: "0.4",
+    }),
+  ]
+  const voices = new Set<number>()
+  const texts = new Set<string>()
+  for (let i = 1; i <= 24; i += 1) {
+    const next = { ...pool, baseAddress: `0x${i.toString(16).padStart(40, "0")}`, baseSymbol: "SAME" }
+    voices.add(reportVoice(next))
+    texts.add(buildComprehensiveReports(trades, next, ready).find((report) => report.id === "mcap")?.text ?? "")
+  }
+  assert.ok(voices.size >= 4)
+  assert.ok(texts.size >= 4)
 })
 
 test("parseDexTokenPairs keeps pools of this contract and sorts by liquidity", () => {
