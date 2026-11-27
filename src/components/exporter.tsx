@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Calculator, CalendarRange, ChevronLeft
 import { MevBotIcon } from "@/components/mev-bot-icon"
 import { DextoolsBotIcon } from "@/components/dextools-bot-icon"
 import { DextoolsBotPanel } from "@/components/dextools-bot-panel"
-import { BehaviourReportDialog } from "@/components/behaviour-report-dialog"
+import { ComprehensiveReportDialog } from "@/components/comprehensive-report-dialog"
 import { ColumnsMenu } from "@/components/columns-menu"
 import { HelpDialogButton } from "@/components/help-dialog"
 import { TeamLabelsDialog } from "@/components/team-labels-dialog"
@@ -2618,7 +2618,7 @@ export function Exporter() {
       ) : null}
 
       {pool ? (
-        <BehaviourReportDialog
+        <ComprehensiveReportDialog
           open={reportOpen}
           onClose={() => setReportOpen(false)}
           pool={pool}
@@ -2914,7 +2914,7 @@ export function Exporter() {
                 className="h-7"
                 onClick={() => setReportOpen(true)}
                 disabled={rawTrades.length === 0}
-                title="Generate report"
+                title="Comprehensive report"
               >
                 <FileText />
                 Report

@@ -269,7 +269,7 @@ const NATIVE_SYMBOL: Record<string, string> = {
 }
 
 /** DexScreener chain slug. DefiLlama ids are not always the same. */
-const DEXSCREENER_SLUG: Record<string, string> = {
+export const DEXSCREENER_SLUG: Record<string, string> = {
   solana: "solana",
   ether: "ethereum",
   bnb: "bsc",

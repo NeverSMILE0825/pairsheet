@@ -2,7 +2,7 @@
  * In-app Help copy. Update this file whenever a user-facing feature changes so
  * the Help dialog always matches the live product (see .cursor/rules/help-content.mdc).
  */
-export const HELP_UPDATED_AT = "2026-11-23"
+export const HELP_UPDATED_AT = "2026-11-26"
 
 export type HelpExample = {
   title: string
@@ -245,23 +245,24 @@ export const HELP_SECTIONS: HelpSection[] = [
   },
   {
     id: "report",
-    title: "Generate Report",
-    summary: "Plain-English buy/sell behaviour: volumes, pauses, and how pace changed over time.",
+    title: "Comprehensive report",
+    summary: "Six short reports on what is distinctive about this token. Each one stays within 5,000 characters.",
     bullets: [
-      "After the tape loads, Generate Report opens a modal with counts, quote totals, USD, median clip size, largest clips, and pace for first 15m → 1h → 6h → 12h → 24h → 48h → full tape.",
-      "All report timestamps are US Eastern (EST/EDT). Copy in the dialog header puts the full plain-text report on the clipboard.",
-      "Pauses lists the longest quiet stretches between consecutive buys/sells — when each started (offset from launch + Eastern time) and how long it lasted.",
-      "How buy / sell speed changed uses non-overlapping rings (launch→15m, 15m→1h, …) with buys/h, sells/h, median waits, and whether each ring sped up or slowed vs the prior one.",
-      "Windows are cumulative from the first event timestamp. Figures round to 2 decimals. Uses the full loaded tape (filters do not change the report).",
+      "Report opens six separate write-ups: Market cap, Pooled quote, Holders, Buy / sell, Exchange, and other pools of the same contract. Copy sits on each report. Timestamps are US Eastern.",
+      "Each report is capped at 5,000 characters. They describe the shape of this tape (a launch spike, a drained pool, wallets rising while cap falls), not a window-by-window buy/sell log.",
+      "Market cap uses the first, peak, and latest prints. Pooled quote is the pool column, including whether it thinned or thickened as the cap moved. Holders needs Look up Holders; otherwise that report says the count is empty.",
+      "Buy / sell is net quote flow, whether flow flipped after the market-cap high, an outsized sell, the longest quiet stretch, and the Bot / Smart contract share when those marks are loaded.",
+      "Exchange is the DEX, chain, and which transaction To address carried the swaps. Same contract asks DexScreener for every indexed pool of this token on the chain and says whether this pair is the deepest market or a side pool.",
+      "Figures round to 2 decimals. The report uses the full loaded tape. Filters do not change it.",
     ],
     examples: [
       {
-        title: "First 15 minutes",
-        body: "A launch with 50 buys / 7 sells and ~9.92 ETH bought vs ~2.88 ETH sold reads as an early buy rush; later windows show when quote volume balances and when large sell outliers appear.",
+        title: "Launch spike",
+        body: "If cap opens at $100K, hits $800K in the first 20 minutes, and ends at $120K, the market-cap report calls that a launch spike. If pooled ETH fell over the same stretch, the pool report says the pool got thinner as the cap rose.",
       },
       {
-        title: "Pause + speed",
-        body: "If swaps go quiet for 2 hours after a buy at +1h 40m from launch, Pauses shows that gap. The 1h→6h ring then reports fewer buys/h than launch→15m (“slowed to ~0.2×”).",
+        title: "Same contract",
+        body: "If this ETH pair holds $80K and a USDC pair on another DEX holds $200K, the same-contract report calls this pair a side pool and names the deeper market.",
       },
     ],
   },
