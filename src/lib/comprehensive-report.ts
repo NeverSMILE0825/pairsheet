@@ -12,12 +12,6 @@ export type PairLookup = {
   pairs: RelatedPair[]
 }
 
-export type TokenReport = {
-  id: "mcap" | "pool" | "holders" | "flow" | "exchange" | "pairs"
-  title: string
-  text: string
-}
-
 type Point = { t: number; v: number; iso: string }
 
 function num(value: string | null | undefined): number | null {
@@ -932,25 +926,227 @@ function pairsReport(pool: PoolView, lookup: PairLookup, voice: number): string 
   return capReport(`${role}${body}${extra}${truncated}`)
 }
 
+function moveBeats(points: Point[], voice: number, tell: (from: Point, to: Point, up: boolean) => string): string[] {
+  if (points.length < 2) return []
+  const out: string[] = []
+  let anchor = points[0]
+  for (let i = 1; i < points.length; i += 1) {
+    const point = points[i]
+    if (!(anchor.v > 0)) {
+      anchor = point
+      continue
+    }
+    const ratio = point.v / anchor.v
+    if (ratio >= 1.2 || ratio <= 0.8) {
+      out.push(tell(anchor, point, point.v > anchor.v))
+      anchor = point
+    }
+  }
+  return out
+}
+
+function sliceBeats(points: Point[], t0: number, voice: number, tell: (point: Point) => string): string[] {
+  if (points.length < 4) return []
+  const end = points[points.length - 1].t
+  if (end <= t0) return []
+  const seen = new Set<number>()
+  const out: string[] = []
+  for (let step = 1; step < 8; step += 1) {
+    const target = t0 + ((end - t0) * step) / 8
+    let best = points[0]
+    for (const point of points) {
+      if (Math.abs(point.t - target) < Math.abs(best.t - target)) best = point
+    }
+    if (seen.has(best.t)) continue
+    seen.add(best.t)
+    out.push(tell(best))
+  }
+  return out
+}
+
+function clipBeats(trades: Trade[], kind: "BUY" | "SELL", voice: number, timeZone: string, quote: string): string[] {
+  const rows = trades
+    .filter((trade) => trade.type === kind)
+    .map((trade) => ({ trade, size: num(trade.quoteAmount) ?? 0 }))
+    .filter((row) => row.size > 0)
+    .sort((a, b) => b.size - a.size)
+    .slice(0, 4)
+  const word = kind === "BUY" ? "buy" : "sell"
+  return rows.map((row) => {
+    const when = clock(row.trade.timestamp, timeZone)
+    const size = amount(row.size, quote)
+    return pick(voice, [
+      `One of the bigger ${word}s was ${size} around ${when}.`,
+      `A large ${word} landed around ${when}, ${size}.`,
+      `Around ${when} someone ${kind === "BUY" ? "bought" : "sold"} ${size}.`,
+      `There's a ${size} ${word} around ${when}.`,
+      `You can pick out a ${size} ${word} around ${when}.`,
+      `That ${word} around ${when} was ${size}.`,
+    ])
+  })
+}
+
+function fillNearLimit(base: string, sentences: string[]): string {
+  let text = base.trim()
+  let extra = ""
+  for (const sentence of sentences) {
+    const candidate = extra ? `${extra} ${sentence}` : sentence
+    if (text.length + 2 + candidate.length > REPORT_CHAR_LIMIT) break
+    extra = candidate
+  }
+  if (extra) text = `${text}\n\n${extra}`
+  return capReport(text)
+}
+
 /**
- * Six short reports. The voice is chosen from the token, so two contracts are not written the same way.
- * Each text is at most {@link REPORT_CHAR_LIMIT} characters and uses the full load. Filters do not apply.
+ * One spoken report for this token. The voice follows the contract.
+ * Key factors come first. Extra turns from the tape fill the piece out toward 5,000 characters.
+ * Filters do not apply.
  */
-export function buildComprehensiveReports(
+export function buildComprehensiveReport(
   trades: Trade[],
   pool: PoolView,
   lookup: PairLookup,
   timeZone = REPORT_TIME_ZONE,
-): TokenReport[] {
+): string {
   const voice = reportVoice(pool)
+  const name = pool.baseSymbol || "This token"
+  const quote = quoteLabel(pool.quoteSymbol)
   const timed = trades.filter((trade) => Number.isFinite(Date.parse(trade.timestamp)))
   const t0 = timed.length ? Math.min(...timed.map((trade) => Date.parse(trade.timestamp))) : Date.now()
-  return [
-    { id: "mcap", title: "Market cap", text: mcapReport(timed, pool, t0, timeZone, voice) },
-    { id: "pool", title: `Pooled ${quoteLabel(pool.quoteSymbol)}`, text: poolReport(timed, pool, t0, timeZone, voice) },
-    { id: "holders", title: "Holders", text: holdersReport(timed, pool, t0, voice) },
-    { id: "flow", title: "Buy / sell", text: flowReport(timed, pool, timeZone, voice) },
-    { id: "exchange", title: "Exchange", text: exchangeReport(timed, pool, voice) },
-    { id: "pairs", title: "Same contract", text: pairsReport(pool, lookup, voice) },
+  const t1 = timed.length ? Math.max(...timed.map((trade) => Date.parse(trade.timestamp))) : t0
+  const sections = [
+    mcapReport(timed, pool, t0, timeZone, voice),
+    poolReport(timed, pool, t0, timeZone, voice),
+    holdersReport(timed, pool, t0, voice),
+    flowReport(timed, pool, timeZone, voice),
+    exchangeReport(timed, pool, voice),
+    pairsReport(pool, lookup, voice),
   ]
+  const order = [
+    [0, 1, 2, 3, 4, 5],
+    [3, 0, 1, 4, 5, 2],
+    [1, 0, 3, 5, 2, 4],
+    [0, 3, 1, 2, 5, 4],
+    [5, 0, 1, 3, 4, 2],
+    [2, 0, 1, 3, 4, 5],
+  ][voice]
+  const span = t1 > t0 ? spokenDuration((t1 - t0) / 1000) : "a very short stretch"
+  const from = clock(new Date(t0).toISOString(), timeZone)
+  const to = clock(new Date(t1).toISOString(), timeZone)
+  const wallets = new Set(timed.map((trade) => trade.maker.trim().toLowerCase()).filter(Boolean)).size
+  const who =
+    wallets > 1
+      ? `${formatReportNumber(wallets)} different wallets show up`
+      : wallets === 1
+        ? "it looks like one wallet did the trading"
+        : "the wallets aren't filled in"
+  const opening = pick(voice, [
+    `So this is ${name}. We've got ${formatReportNumber(timed.length)} trades on ${pool.dex}, from ${from} to ${to}, ${span} in all. ${cap(who)}.`,
+    `${name}/${quote} on ${pool.dex}. ${formatReportNumber(timed.length)} trades, ${from} through ${to}. ${cap(who)}.`,
+    `Let me walk you through ${name}. ${formatReportNumber(timed.length)} trades over ${span}, ${from} to ${to}. ${cap(who)}.`,
+    `Alright, ${name}. ${pool.dex}, ${pool.chainName}. ${formatReportNumber(timed.length)} trades from ${from} to ${to}. ${cap(who)}.`,
+    `Here's ${name} in plain words. ${formatReportNumber(timed.length)} trades, about ${span}, ${from} to ${to}. ${cap(who)}.`,
+    `${name} on ${pool.dex}. The trades run ${span}, ${from} to ${to}, ${formatReportNumber(timed.length)} of them. ${cap(who)}.`,
+  ])
+  const base = [opening, ...order.map((index) => sections[index])].filter((part) => part.trim()).join("\n\n")
+
+  const caps = series(timed, (trade) => num(trade.marketCapUsd))
+  const pools = series(timed, (trade) => num(trade.quoteReserve), true)
+  const holders = series(timed, (trade) => (trade.holders != null && trade.holders > 0 ? trade.holders : null))
+  const sentences = [
+    ...moveBeats(caps, voice, (fromPoint, toPoint, up) => {
+      const when = clock(toPoint.iso, timeZone)
+      const before = usdCompact(fromPoint.v)
+      const after = usdCompact(toPoint.v)
+      return up
+        ? pick(voice, [
+            `Around ${when} the cap climbed from ${before} to ${after}.`,
+            `The cap stepped up to ${after} around ${when}, from ${before}.`,
+            `${cap(later(toPoint, t0))} the cap was ${after}, up from ${before}.`,
+            `It pushed from ${before} to ${after} around ${when}.`,
+            `You get a lift to ${after} around ${when}. It had been ${before}.`,
+            `${name} went from ${before} to ${after} around ${when}.`,
+          ])
+        : pick(voice, [
+            `Around ${when} the cap fell from ${before} to ${after}.`,
+            `The cap came down to ${after} around ${when}, from ${before}.`,
+            `${cap(later(toPoint, t0))} the cap was ${after}, down from ${before}.`,
+            `It slipped from ${before} to ${after} around ${when}.`,
+            `You get a drop to ${after} around ${when}. It had been ${before}.`,
+            `${name} went from ${before} down to ${after} around ${when}.`,
+          ])
+    }),
+    ...moveBeats(pools, voice, (fromPoint, toPoint, up) => {
+      const when = clock(toPoint.iso, timeZone)
+      const before = amount(fromPoint.v, quote)
+      const after = amount(toPoint.v, quote)
+      return up
+        ? pick(voice, [
+            `The pool grew from ${before} to ${after} around ${when}.`,
+            `Around ${when} there was ${after} in the pool, up from ${before}.`,
+            `${cap(later(toPoint, t0))} the pool held ${after}. Before that it was ${before}.`,
+            `More ${quote} showed up around ${when}: ${before} to ${after}.`,
+            `Pool size rose to ${after} around ${when}.`,
+            `${name}'s pool went from ${before} to ${after} around ${when}.`,
+          ])
+        : pick(voice, [
+            `The pool shrank from ${before} to ${after} around ${when}.`,
+            `Around ${when} the pool was down to ${after}, from ${before}.`,
+            `${cap(later(toPoint, t0))} the pool held ${after}. It had been ${before}.`,
+            `${quote} left the pool around ${when}: ${before} down to ${after}.`,
+            `Pool size fell to ${after} around ${when}.`,
+            `${name}'s pool went from ${before} down to ${after} around ${when}.`,
+          ])
+    }),
+    ...moveBeats(holders, voice, (fromPoint, toPoint, up) => {
+      const when = clock(toPoint.iso, timeZone)
+      const before = formatReportNumber(fromPoint.v)
+      const after = formatReportNumber(toPoint.v)
+      return up
+        ? pick(voice, [
+            `Holders went from ${before} to ${after} around ${when}.`,
+            `Around ${when} the holder count was ${after}, up from ${before}.`,
+            `The crowd grew to ${after} around ${when}.`,
+            `${after} holders around ${when}, from ${before} before that.`,
+            `More wallets by ${when}: ${before} to ${after}.`,
+            `${name} picked up holders, ${before} to ${after}, around ${when}.`,
+          ])
+        : pick(voice, [
+            `Holders fell from ${before} to ${after} around ${when}.`,
+            `Around ${when} holders were down to ${after}, from ${before}.`,
+            `The crowd thinned to ${after} around ${when}.`,
+            `${after} holders around ${when}. It had been ${before}.`,
+            `Wallets dropped by ${when}: ${before} to ${after}.`,
+            `${name} lost holders, ${before} to ${after}, around ${when}.`,
+          ])
+    }),
+    ...clipBeats(timed, "BUY", voice, timeZone, quote),
+    ...clipBeats(timed, "SELL", voice, timeZone, quote),
+    ...sliceBeats(caps, t0, voice, (point) => {
+      const when = later(point, t0)
+      const value = usdCompact(point.v)
+      return pick(voice, [
+        `${cap(when)}, the cap was ${value}.`,
+        `The cap was ${value} ${when}.`,
+        `${cap(when)} you're looking at a ${value} cap.`,
+        `Cap check ${when}: ${value}.`,
+        `${value} was the cap ${when}.`,
+        `${name} was about ${value} ${when}.`,
+      ])
+    }),
+    ...sliceBeats(pools, t0, voice, (point) => {
+      const when = later(point, t0)
+      const value = amount(point.v, quote)
+      return pick(voice, [
+        `${cap(when)}, the pool held ${value}.`,
+        `The pool had ${value} ${when}.`,
+        `${cap(when)} there was ${value} pooled.`,
+        `Pool check ${when}: ${value}.`,
+        `${value} was sitting in the pool ${when}.`,
+        `${name}'s pool was ${value} ${when}.`,
+      ])
+    }),
+  ]
+  return fillNearLimit(base, sentences)
 }

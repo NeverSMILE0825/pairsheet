@@ -246,23 +246,21 @@ export const HELP_SECTIONS: HelpSection[] = [
   {
     id: "report",
     title: "Comprehensive report",
-    summary: "Six short reports on what is distinctive about this token. Each one stays within 5,000 characters.",
+    summary: "One spoken write-up, about 5,000 characters, covering the key factors for this token.",
     bullets: [
-      "Report opens six separate write-ups: Market cap, Pooled quote, Holders, Buy / sell, Exchange, and other pools of the same contract. Copy sits on each report. Timestamps are US Eastern.",
-      "Each report is capped at 5,000 characters and written in everyday spoken English. The voice is tied to the token contract, so two tokens do not get the same sentences with the numbers swapped. Reload the same token and the wording stays put.",
-      "Market cap uses the first, peak, and latest prints. Pooled quote is the pool column, including whether it thinned or thickened as the cap moved. Holders needs Look up Holders; otherwise that report says the count is empty.",
-      "Buy / sell is net quote flow, whether flow flipped after the market-cap high, an outsized sell, the longest quiet stretch, and the Bot / Smart contract share when those marks are loaded.",
-      "Exchange is the DEX, chain, and which transaction To address carried the swaps. Same contract asks DexScreener for every indexed pool of this token on the chain and says whether this pair is the deepest market or a side pool.",
-      "Figures round to 2 decimals. The report uses the full loaded tape. Filters do not change it.",
+      "Report is a single piece, not separate sections. Copy puts that whole text on the clipboard. It stays at or under 5,000 characters, and a full tape fills it out toward that length. Timestamps are US Eastern.",
+      "The writing is everyday spoken English. The voice is tied to the token contract, so two tokens do not get the same sentences with the numbers swapped. Reload the same token and the wording stays put.",
+      "It talks through market cap, pooled quote, holders, buy and sell behaviour, the exchange, and other pools of the same contract. A busy tape also walks the turns in the cap, the pool, and the bigger buys and sells until the length is used up.",
+      "Holders needs Look up Holders. Otherwise the report says that count is empty. Figures round to 2 decimals. The report uses the full loaded tape. Filters do not change it.",
     ],
     examples: [
       {
-        title: "Launch spike",
-        body: "If cap opens at $100K, hits $800K in the first 20 minutes, and ends at $120K, the market-cap report calls that a launch spike. If pooled ETH fell over the same stretch, the pool report says the pool got thinner as the cap rose.",
+        title: "One story",
+        body: "A token that opens near $100K, hits $800K in about 20 minutes, and ends near $50K gets that whole path in the same write-up as the pool, the holders, the buys and sells, the router, and any other pool of the same contract.",
       },
       {
         title: "Same contract",
-        body: "If this ETH pair holds $80K and a USDC pair on another DEX holds $200K, the same-contract report calls this pair a side pool and names the deeper market.",
+        body: "If this ETH pair holds $80K and a USDC pair on another DEX holds $200K, the same report says this is a side pool and names the bigger market.",
       },
     ],
   },

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   REPORT_CHAR_LIMIT,
-  buildComprehensiveReports,
+  buildComprehensiveReport,
   capReport,
   reportVoice,
   type PairLookup,
@@ -156,25 +156,21 @@ test("reports describe a launch spike, holder split, flow flip, and a side pool"
       },
     ],
   }
-  const reports = buildComprehensiveReports(trades, pool, lookup)
-  assert.equal(reports.length, 6)
-  for (const report of reports) {
-    assert.ok(report.text.length <= REPORT_CHAR_LIMIT, report.id)
-    assert.ok(report.text.length > 0, report.id)
-  }
-  const byId = Object.fromEntries(reports.map((report) => [report.id, report.text]))
-  assert.match(byId.mcap, /\$800K/)
-  assert.match(byId.mcap, /gave most|didn't stay|faded|didn't hold|early high is gone|popped early/i)
-  assert.match(byId.holders, /while the market cap fell|while the price fell|cap was falling/i)
-  assert.match(byId.flow, /flipped/i)
-  assert.match(byId.flow, /selling took over/i)
-  assert.match(byId.flow, /bot|smart contract/i)
-  assert.match(byId.flow, /most|majority/i)
-  assert.match(byId.flow, /quiet/i)
-  assert.match(byId.exchange, /Uniswap Universal Router/)
-  assert.match(byId.pairs, /side pool/i)
-  assert.match(byId.pairs, /USDC/)
-  assert.match(byId.pairs, /0xbase/)
+  const text = buildComprehensiveReport(trades, pool, lookup)
+  assert.ok(text.length > 0)
+  assert.ok(text.length <= REPORT_CHAR_LIMIT)
+  assert.match(text, /\$800K/)
+  assert.match(text, /gave most|didn't stay|faded|didn't hold|early high is gone|popped early/i)
+  assert.match(text, /while the market cap fell|while the price fell|cap was falling/i)
+  assert.match(text, /flipped/i)
+  assert.match(text, /selling took over/i)
+  assert.match(text, /bot|smart contract/i)
+  assert.match(text, /most|majority/i)
+  assert.match(text, /quiet/i)
+  assert.match(text, /Uniswap Universal Router/)
+  assert.match(text, /side pool/i)
+  assert.match(text, /USDC/)
+  assert.match(text, /0xbase/)
 })
 
 test("a thinner pool is called out when market cap rises and pooled ETH falls", () => {
@@ -196,17 +192,16 @@ test("a thinner pool is called out when market cap rises and pooled ETH falls", 
       quoteAmount: "0.4",
     }),
   ]
-  const [poolReport] = buildComprehensiveReports(trades, pool, ready).filter((report) => report.id === "pool")
-  assert.match(poolReport.text, /thinner/)
-  const holders = buildComprehensiveReports(trades, pool, ready).find((report) => report.id === "holders")
-  assert.match(holders?.text ?? "", /Look up Holders/)
+  const text = buildComprehensiveReport(trades, pool, ready)
+  assert.match(text, /thinner/)
+  assert.match(text, /Look up Holders/)
 })
 
 test("the only indexed pool is reported as the sole market", () => {
   const trades = [
     trade({ id: "a", type: "BUY", timestamp: "2026-11-26T15:00:00.000Z", quoteAmount: "1", marketCapUsd: "1000" }),
   ]
-  const text = buildComprehensiveReports(trades, pool, {
+  const text = buildComprehensiveReport(trades, pool, {
     status: "ready",
     pairs: [
       {
@@ -223,8 +218,8 @@ test("the only indexed pool is reported as the sole market", () => {
         fdvUsd: null,
       },
     ],
-  }).find((report) => report.id === "pairs")?.text
-  assert.match(text ?? "", /only pool/i)
+  })
+  assert.match(text, /only pool/i)
 })
 
 test("two tokens with the same trades are not written the same way", () => {
@@ -251,10 +246,36 @@ test("two tokens with the same trades are not written the same way", () => {
   for (let i = 1; i <= 24; i += 1) {
     const next = { ...pool, baseAddress: `0x${i.toString(16).padStart(40, "0")}`, baseSymbol: "SAME" }
     voices.add(reportVoice(next))
-    texts.add(buildComprehensiveReports(trades, next, ready).find((report) => report.id === "mcap")?.text ?? "")
+    texts.add(buildComprehensiveReport(trades, next, ready))
   }
   assert.ok(voices.size >= 4)
   assert.ok(texts.size >= 4)
+})
+
+test("a long tape fills one report toward 5000 characters and stays under the cap", () => {
+  const trades: Trade[] = []
+  let cap = 100_000
+  for (let i = 0; i < 70; i += 1) {
+    cap = i % 2 === 0 ? cap * 1.45 : cap * 0.72
+    trades.push(
+      trade({
+        id: `t${i}`,
+        type: i % 2 === 0 ? "BUY" : "SELL",
+        timestamp: new Date(Date.parse("2026-11-26T15:00:00.000Z") + i * 60 * 60 * 1000).toISOString(),
+        marketCapUsd: String(Math.round(cap)),
+        quoteReserve: String(1 + (i % 7) * 0.4),
+        quoteAmount: String(0.15 + (i % 5) * 0.2),
+        holders: 20 + i * 3,
+        maker: `0x${(i % 9).toString(16).padStart(40, "b")}`,
+      }),
+    )
+  }
+  const text = buildComprehensiveReport(trades, pool, ready)
+  assert.ok(text.length <= REPORT_CHAR_LIMIT)
+  assert.ok(text.length >= 4500, `expected a full report, got ${text.length}`)
+  assert.match(text, /cap/i)
+  assert.match(text, /pool/i)
+  assert.match(text, /holder/i)
 })
 
 test("parseDexTokenPairs keeps pools of this contract and sorts by liquidity", () => {

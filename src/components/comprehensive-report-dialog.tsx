@@ -4,12 +4,7 @@ import { useEffect, useId, useMemo, useState } from "react"
 import { Check, Copy, FileText, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { REPORT_TIME_ZONE } from "@/lib/behaviour-report"
-import {
-  REPORT_CHAR_LIMIT,
-  buildComprehensiveReports,
-  type PairLookup,
-  type TokenReport,
-} from "@/lib/comprehensive-report"
+import { REPORT_CHAR_LIMIT, buildComprehensiveReport, type PairLookup } from "@/lib/comprehensive-report"
 import { loadTokenPairs } from "@/lib/token-pairs"
 import type { PoolView, Trade } from "@/lib/types"
 
@@ -29,7 +24,7 @@ export function ComprehensiveReportDialog({
   timeZone = REPORT_TIME_ZONE,
 }: Props) {
   const titleId = useId()
-  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
   const [lookup, setLookup] = useState<PairLookup>({ status: "loading", pairs: [] })
 
   useEffect(() => {
@@ -43,7 +38,7 @@ export function ComprehensiveReportDialog({
 
   useEffect(() => {
     if (!open) {
-      setCopiedId(null)
+      setCopied(false)
       return
     }
     let cancelled = false
@@ -60,18 +55,19 @@ export function ComprehensiveReportDialog({
     }
   }, [open, pool.chainId, pool.baseAddress])
 
-  const reports = useMemo((): TokenReport[] => {
-    if (!open) return []
-    return buildComprehensiveReports(trades, pool, lookup, timeZone)
+  const text = useMemo(() => {
+    if (!open) return ""
+    return buildComprehensiveReport(trades, pool, lookup, timeZone)
   }, [open, trades, pool, lookup, timeZone])
 
-  async function copyReport(report: TokenReport) {
+  async function copyReport() {
+    if (!text) return
     try {
-      await navigator.clipboard.writeText(report.text)
-      setCopiedId(report.id)
-      window.setTimeout(() => setCopiedId((current) => (current === report.id ? null : current)), 2000)
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
     } catch {
-      setCopiedId(null)
+      setCopied(false)
     }
   }
 
@@ -98,42 +94,36 @@ export function ComprehensiveReportDialog({
               Comprehensive report
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {pool.baseSymbol} / {pool.quoteSymbol} · {pool.dex} · each report ≤ {REPORT_CHAR_LIMIT.toLocaleString("en-US")} characters
+              {pool.baseSymbol} / {pool.quoteSymbol} · {pool.dex}
+              {text
+                ? ` · ${text.length.toLocaleString("en-US")} / ${REPORT_CHAR_LIMIT.toLocaleString("en-US")} characters`
+                : ""}
             </p>
           </div>
-          <Button type="button" size="icon" variant="ghost" aria-label="Close report" onClick={onClose}>
-            <X className="size-4" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5"
+              disabled={!text}
+              onClick={() => void copyReport()}
+              title="Copy the report"
+            >
+              {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
+            <Button type="button" size="icon" variant="ghost" aria-label="Close report" onClick={onClose}>
+              <X className="size-4" />
+            </Button>
+          </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
-          {reports.length === 0 ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+          {!text ? (
             <p className="text-sm text-muted-foreground">Load swaps first, then generate a report.</p>
           ) : (
-            reports.map((report) => (
-              <section key={report.id} className="rounded-xl bg-muted/40 p-3 ring-1 ring-foreground/10">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">{report.title}</h3>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {report.text.length.toLocaleString("en-US")} / {REPORT_CHAR_LIMIT.toLocaleString("en-US")}
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 gap-1.5"
-                      onClick={() => void copyReport(report)}
-                      title={`Copy the ${report.title} report`}
-                    >
-                      {copiedId === report.id ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
-                      {copiedId === report.id ? "Copied" : "Copy"}
-                    </Button>
-                  </div>
-                </div>
-                <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">{report.text}</p>
-              </section>
-            ))
+            <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">{text}</p>
           )}
         </div>
 
